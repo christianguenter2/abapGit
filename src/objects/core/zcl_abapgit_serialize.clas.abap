@@ -68,6 +68,9 @@ CLASS zcl_abapgit_serialize DEFINITION
     TYPES:
       ty_char32 TYPE c LENGTH 32 .
     TYPES:
+      ty_task_names TYPE STANDARD TABLE OF ty_char32 WITH DEFAULT KEY,
+      ty_kept_tasks TYPE HASHED TABLE OF ty_char32 WITH UNIQUE KEY table_line.
+    TYPES:
       BEGIN OF ty_task,
         task    TYPE ty_char32,
         objects TYPE ty_parallel_objects,
@@ -94,6 +97,8 @@ CLASS zcl_abapgit_serialize DEFINITION
     DATA mv_batch TYPE abap_bool.
     DATA mt_tasks TYPE ty_tasks.
     DATA mt_retry TYPE ty_parallel_objects.
+    DATA mt_free_tasks TYPE ty_task_names.
+    DATA mt_kept_tasks TYPE ty_kept_tasks.
 
     METHODS add_apack
       IMPORTING
@@ -166,6 +171,13 @@ CLASS zcl_abapgit_serialize DEFINITION
         !iv_max TYPE i
       RAISING
         zcx_abapgit_exception.
+    METHODS pop_free_task
+      RETURNING
+        VALUE(rv_task) TYPE ty_char32.
+    METHODS close_batch_tasks.
+    METHODS close_batch_task
+      IMPORTING
+        !iv_task TYPE ty_char32.
     METHODS run_sequential
       IMPORTING
         !is_tadir TYPE zif_abapgit_definitions=>ty_tadir
@@ -714,7 +726,22 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
           lt_results TYPE ty_parallel_results.
 
 
+    READ TABLE mt_tasks TRANSPORTING NO FIELDS WITH TABLE KEY task = p_task.
+    IF sy-subrc <> 0.
+      " Late callback of a run that has given up waiting for it: receive without KEEPING TASK to close it
+      RECEIVE RESULTS FROM FUNCTION 'Z_ABAPGIT_SERIALIZE_BATCH'
+        IMPORTING
+          ev_result             = lv_result
+        EXCEPTIONS
+          system_failure        = 1 MESSAGE lv_mess
+          communication_failure = 2 MESSAGE lv_mess
+          OTHERS                = 3 ##FM_SUBRC_OK.
+      RETURN.
+    ENDIF.
+
+    " Keep the RFC session alive so subsequent batches reuse loaded classes and caches
     RECEIVE RESULTS FROM FUNCTION 'Z_ABAPGIT_SERIALIZE_BATCH'
+      KEEPING TASK
       IMPORTING
         ev_result             = lv_result
       EXCEPTIONS
@@ -756,6 +783,8 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
     DELETE TABLE mt_tasks WITH TABLE KEY task = iv_task.
 
     IF iv_failed = abap_true.
+      " Remote session is already gone on system/communication failure; do not reuse this task
+      DELETE TABLE mt_kept_tasks WITH TABLE KEY table_line = ls_task-task.
       IF lines( ls_task-objects ) > 1.
         " Retry one by one, so the object that broke the task does not take the others with it
         APPEND LINES OF ls_task-objects TO mt_retry.
@@ -772,9 +801,45 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
       ENDIF.
     ELSE.
       add_batch_results( it_results ).
+      APPEND ls_task-task TO mt_free_tasks.
     ENDIF.
 
     mv_free = mv_free + 1.
+
+  ENDMETHOD.
+
+
+  METHOD pop_free_task.
+
+    READ TABLE mt_free_tasks INTO rv_task INDEX 1.
+    IF sy-subrc = 0.
+      DELETE mt_free_tasks INDEX 1.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD close_batch_tasks.
+
+    DATA lv_task TYPE ty_char32.
+
+    LOOP AT mt_kept_tasks INTO lv_task.
+      close_batch_task( lv_task ).
+    ENDLOOP.
+
+    CLEAR: mt_kept_tasks, mt_free_tasks.
+
+  ENDMETHOD.
+
+
+  METHOD close_batch_task.
+
+    CALL FUNCTION 'RFC_CONNECTION_CLOSE'
+      EXPORTING
+        taskname             = iv_task
+      EXCEPTIONS
+        destination_not_open = 1
+        OTHERS               = 2 ##FM_SUBRC_OK.
 
   ENDMETHOD.
 
@@ -909,10 +974,11 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
 
   METHOD run_batch.
 
-    DATA: lv_msg     TYPE c LENGTH 100,
-          lv_objects TYPE xstring,
-          ls_task    TYPE ty_task,
-          lv_free    LIKE mv_free.
+    DATA: lv_msg       TYPE c LENGTH 100,
+          lv_objects   TYPE xstring,
+          ls_task      TYPE ty_task,
+          lv_free      LIKE mv_free,
+          lv_kept_task TYPE ty_char32.
     DATA lv_abap_language_version TYPE zif_abapgit_aff_types_v1=>ty_abap_language_version.
 
     ASSERT mv_free > 0.
@@ -923,9 +989,15 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
 
     EXPORT data = it_objects TO DATA BUFFER lv_objects.
 
+    lv_kept_task = pop_free_task( ).
+
     DO.
-      " A task given up by an earlier run may still call back; its name must not match a task of this run
-      ls_task-task = |{ gv_run }-{ iv_task }-{ sy-index }|.
+      IF lv_kept_task IS NOT INITIAL.
+        ls_task-task = lv_kept_task.
+      ELSE.
+        " A task given up by an earlier run may still call back; its name must not match a task of this run
+        ls_task-task = |{ gv_run }-{ iv_task }-{ sy-index }|.
+      ENDIF.
       " An initial server group is handled like DEFAULT meaning all instances are used
       CALL FUNCTION 'Z_ABAPGIT_SERIALIZE_BATCH'
         STARTING NEW TASK ls_task-task
@@ -948,10 +1020,21 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
         WAIT UNTIL mv_free <> lv_free UP TO 1 SECONDS.
         CONTINUE.
       ELSEIF sy-subrc <> 0.
+        IF lv_kept_task IS NOT INITIAL.
+          " Kept connection may have been dropped on the server; discard and start a fresh task
+          DELETE TABLE mt_kept_tasks WITH TABLE KEY table_line = lv_kept_task.
+          close_batch_task( lv_kept_task ).
+          CLEAR lv_kept_task.
+          CONTINUE.
+        ENDIF.
         ASSERT lv_msg = '' AND 0 = 1.
       ENDIF.
       EXIT.
     ENDDO.
+
+    IF lv_kept_task IS INITIAL.
+      INSERT ls_task-task INTO TABLE mt_kept_tasks.
+    ENDIF.
 
     ls_task-objects = it_objects.
     INSERT ls_task INTO TABLE mt_tasks.
@@ -1079,7 +1162,7 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
     FIELD-SYMBOLS <ls_tadir> LIKE LINE OF it_tadir.
 
 
-    CLEAR: mt_files, mt_tasks, mt_retry.
+    CLEAR: mt_files, mt_tasks, mt_retry, mt_free_tasks, mt_kept_tasks.
     gv_run = gv_run + 1.
 
     lv_max = determine_max_processes( iv_force_sequential = iv_force_sequential
@@ -1106,50 +1189,56 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
       iv_text  = 'Serialize:'
       iv_count = lv_count )->start( ).
 
-    LOOP AT lt_tadir ASSIGNING <ls_tadir>.
-      lv_index = sy-tabix.
-      IF lv_max = 1 OR is_no_parallel( <ls_tadir>-object ) = abap_true.
-        li_progress->show(
-          iv_current = lv_index
-          iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } thread| ).
-        run_sequential( <ls_tadir> ).
-      ELSEIF mv_batch = abap_true.
-        APPEND to_parallel_object( <ls_tadir> ) TO lt_batch.
-        IF lines( lt_batch ) >= lv_batch_size.
-          li_progress->show(
-            iv_current = lv_index
-            iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } threads| ).
+    TRY.
+        LOOP AT lt_tadir ASSIGNING <ls_tadir>.
+          lv_index = sy-tabix.
+          IF lv_max = 1 OR is_no_parallel( <ls_tadir>-object ) = abap_true.
+            li_progress->show(
+              iv_current = lv_index
+              iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } thread| ).
+            run_sequential( <ls_tadir> ).
+          ELSEIF mv_batch = abap_true.
+            APPEND to_parallel_object( <ls_tadir> ) TO lt_batch.
+            IF lines( lt_batch ) >= lv_batch_size.
+              li_progress->show(
+                iv_current = lv_index
+                iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } threads| ).
+              wait_for_batches( 1 ).
+              run_batch(
+                it_objects = lt_batch
+                iv_task    = |{ lv_index }| ).
+              CLEAR lt_batch.
+              lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
+                                                    iv_processes = lv_max ).
+            ENDIF.
+          ELSE.
+            li_progress->show(
+              iv_current = lv_index
+              iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } threads| ).
+            run_parallel(
+              is_tadir = <ls_tadir>
+              iv_task  = |{ lv_index }| ).
+            WAIT UNTIL mv_free > 0 UP TO 120 SECONDS.
+          ENDIF.
+        ENDLOOP.
+
+        IF lt_batch IS NOT INITIAL.
           wait_for_batches( 1 ).
           run_batch(
             it_objects = lt_batch
-            iv_task    = |{ lv_index }| ).
-          CLEAR lt_batch.
-          lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
-                                                iv_processes = lv_max ).
+            iv_task    = |{ lv_count }-last| ).
         ENDIF.
-      ELSE.
-        li_progress->show(
-          iv_current = lv_index
-          iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } threads| ).
-        run_parallel(
-          is_tadir = <ls_tadir>
-          iv_task  = |{ lv_index }| ).
-        WAIT UNTIL mv_free > 0 UP TO 120 SECONDS.
-      ENDIF.
-    ENDLOOP.
 
-    IF lt_batch IS NOT INITIAL.
-      wait_for_batches( 1 ).
-      run_batch(
-        it_objects = lt_batch
-        iv_task    = |{ lv_count }-last| ).
-    ENDIF.
+        IF mv_batch = abap_true.
+          finish_batches( lv_max ).
+        ELSE.
+          WAIT UNTIL mv_free = lv_max UP TO 120 SECONDS.
+        ENDIF.
+      CLEANUP.
+        close_batch_tasks( ).
+    ENDTRY.
 
-    IF mv_batch = abap_true.
-      finish_batches( lv_max ).
-    ELSE.
-      WAIT UNTIL mv_free = lv_max UP TO 120 SECONDS.
-    ENDIF.
+    close_batch_tasks( ).
 
     li_progress->off( ).
 
