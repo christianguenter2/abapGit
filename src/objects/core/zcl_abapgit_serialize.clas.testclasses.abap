@@ -1142,6 +1142,8 @@ CLASS ltd_batch_serializer DEFINITION INHERITING FROM zcl_abapgit_serialize FINA
     TYPES ty_dispatches TYPE STANDARD TABLE OF ty_parallel_objects WITH DEFAULT KEY.
 
     DATA mt_dispatched TYPE ty_dispatches READ-ONLY.
+    DATA mt_task_names TYPE ty_task_names READ-ONLY.
+    DATA mt_closed_tasks TYPE ty_task_names READ-ONLY.
     DATA mv_batch_size TYPE i VALUE 2.
     " Tasks with several objects fail
     DATA mv_fail_multi TYPE abap_bool.
@@ -1159,6 +1161,7 @@ CLASS ltd_batch_serializer DEFINITION INHERITING FROM zcl_abapgit_serialize FINA
     METHODS filter_ignored_objects REDEFINITION.
     METHODS run_batch REDEFINITION.
     METHODS wait_for_callback REDEFINITION.
+    METHODS close_batch_task REDEFINITION.
 
   PRIVATE SECTION.
     DATA mt_pending TYPE STANDARD TABLE OF ty_char32 WITH DEFAULT KEY.
@@ -1198,12 +1201,25 @@ CLASS ltd_batch_serializer IMPLEMENTATION.
 
     APPEND it_objects TO mt_dispatched.
 
-    ls_task-task    = iv_task.
+    ls_task-task = pop_free_task( ).
+    IF ls_task-task IS INITIAL.
+      ls_task-task = iv_task.
+      INSERT ls_task-task INTO TABLE mt_kept_tasks.
+    ENDIF.
+
+    APPEND ls_task-task TO mt_task_names.
     ls_task-objects = it_objects.
     INSERT ls_task INTO TABLE mt_tasks.
-    APPEND iv_task TO mt_pending.
+    APPEND ls_task-task TO mt_pending.
 
     mv_free = mv_free - 1.
+
+  ENDMETHOD.
+
+
+  METHOD close_batch_task.
+
+    APPEND iv_task TO mt_closed_tasks.
 
   ENDMETHOD.
 
@@ -1283,7 +1299,10 @@ CLASS ltcl_serialize_batch_tasks DEFINITION FOR TESTING DURATION SHORT RISK LEVE
       failed_retries_logged FOR TESTING RAISING zcx_abapgit_exception,
       stalled_tasks_raise FOR TESTING,
       slow_batch_waited_for FOR TESTING RAISING zcx_abapgit_exception,
-      slow_single_object_raises FOR TESTING.
+      slow_single_object_raises FOR TESTING,
+      tasks_reused_and_closed FOR TESTING RAISING zcx_abapgit_exception,
+      failed_task_not_reused FOR TESTING RAISING zcx_abapgit_exception,
+      stalled_tasks_closed_on_error FOR TESTING.
 
 ENDCLASS.
 
@@ -1487,6 +1506,93 @@ CLASS ltcl_serialize_batch_tasks IMPLEMENTATION.
           act = lv_found
           exp = abap_true ).
     ENDTRY.
+
+  ENDMETHOD.
+
+  METHOD tasks_reused_and_closed.
+
+    DATA: lt_files  TYPE zif_abapgit_definitions=>ty_files_item_tt,
+          lt_unique LIKE mo_cut->mt_task_names.
+
+    " 10 objects in batches of 2 across 2 processes -> 5 batches reusing 2 worker tasks
+    lt_files = mo_cut->serialize(
+      it_tadir = given_programs( 10 )
+      ii_log   = mi_log ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( lt_files )
+      exp = 10 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( mo_cut->mt_task_names )
+      exp = 5 ).
+
+    lt_unique = mo_cut->mt_task_names.
+    SORT lt_unique.
+    DELETE ADJACENT DUPLICATES FROM lt_unique.
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( lt_unique )
+      exp = 2 ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( mo_cut->mt_closed_tasks )
+      exp = 2 ).
+
+  ENDMETHOD.
+
+  METHOD failed_task_not_reused.
+
+    DATA: lt_files  TYPE zif_abapgit_definitions=>ty_files_item_tt,
+          lt_unique LIKE mo_cut->mt_task_names,
+          lv_failed TYPE c LENGTH 32.
+
+    " 3 multi-object batches fail (none kept/reused), then 6 single-object retries reuse 2 fresh tasks
+    mo_cut->mv_fail_multi = abap_true.
+
+    lt_files = mo_cut->serialize(
+      it_tadir = given_programs( 6 )
+      ii_log   = mi_log ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( lt_files )
+      exp = 6 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( mo_cut->mt_closed_tasks )
+      exp = 2 ).
+
+    " None of the 3 failed initial tasks may be closed or reused
+    LOOP AT mo_cut->mt_task_names INTO lv_failed TO 3.
+      READ TABLE mo_cut->mt_closed_tasks WITH KEY table_line = lv_failed TRANSPORTING NO FIELDS.
+      cl_abap_unit_assert=>assert_differs(
+        act = sy-subrc
+        exp = 0 ).
+    ENDLOOP.
+
+    " The 6 retries reuse at most 2 fresh tasks
+    APPEND LINES OF mo_cut->mt_task_names FROM 4 TO lt_unique.
+    SORT lt_unique.
+    DELETE ADJACENT DUPLICATES FROM lt_unique.
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( lt_unique )
+      exp = 2 ).
+
+  ENDMETHOD.
+
+  METHOD stalled_tasks_closed_on_error.
+
+    mo_cut->mv_stall = abap_true.
+
+    TRY.
+        mo_cut->serialize(
+          it_tadir = given_programs( 4 )
+          ii_log   = mi_log ).
+        cl_abap_unit_assert=>fail( 'Incomplete serialization must raise' ).
+      CATCH zcx_abapgit_exception.
+        " Expected
+    ENDTRY.
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( mo_cut->mt_closed_tasks )
+      exp = 2 ).
 
   ENDMETHOD.
 
