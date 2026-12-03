@@ -76,6 +76,7 @@ CLASS zcl_abapgit_object_clas DEFINITION
           !ii_xml              TYPE REF TO zif_abapgit_xml_output
           !it_langu_additional TYPE zif_abapgit_lang_definitions=>ty_langus OPTIONAL
           !iv_clsname          TYPE seoclsname
+          !iv_has_main_docu    TYPE abap_bool DEFAULT abap_true
         RAISING
           zcx_abapgit_exception,
       serialize_tpool
@@ -147,6 +148,22 @@ CLASS zcl_abapgit_object_clas DEFINITION
         !iv_to_interface   TYPE seoclsname
       CHANGING
         !ct_source         TYPE seop_source_string.
+
+    METHODS serialize_compo_longtexts
+      IMPORTING
+        !ii_xml     TYPE REF TO zif_abapgit_xml_output
+        !iv_clsname TYPE seoclsname
+      RAISING
+        zcx_abapgit_exception.
+
+    METHODS serialize_longtexts_by_id
+      IMPORTING
+        !ii_xml           TYPE REF TO zif_abapgit_xml_output
+        !iv_longtext_name TYPE string
+        !iv_longtext_id   TYPE dokil-id
+        !it_dokil         TYPE zif_abapgit_definitions=>ty_dokil_tt
+      RAISING
+        zcx_abapgit_exception.
 
 ENDCLASS.
 
@@ -605,6 +622,82 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD serialize_compo_longtexts.
+
+    DATA: lv_object TYPE dokil-object,
+          lt_dokil  TYPE zif_abapgit_definitions=>ty_dokil_tt.
+
+    IF iv_clsname CA '#'.
+      zcx_abapgit_exception=>raise( |Invalid name for longtext: { c_longtext_id-attributes } { iv_clsname }| ).
+    ENDIF.
+
+    lv_object = iv_clsname.
+    lv_object+30 = '%'.
+    lv_object = replace(
+      val  = lv_object
+      sub  = '_'
+      with = '#_'
+      occ  = 0 ).
+
+    SELECT * FROM dokil INTO TABLE lt_dokil
+      WHERE ( id = c_longtext_id-attributes
+           OR id = c_longtext_id-methods
+           OR id = c_longtext_id-events
+           OR id = c_longtext_id-types )
+        AND object LIKE lv_object ESCAPE '#'
+      ORDER BY PRIMARY KEY.
+
+    IF lt_dokil IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    serialize_longtexts_by_id(
+      ii_xml           = ii_xml
+      iv_longtext_name = c_longtext_name-attributes
+      iv_longtext_id   = c_longtext_id-attributes
+      it_dokil         = lt_dokil ).
+
+    serialize_longtexts_by_id(
+      ii_xml           = ii_xml
+      iv_longtext_name = c_longtext_name-methods
+      iv_longtext_id   = c_longtext_id-methods
+      it_dokil         = lt_dokil ).
+
+    serialize_longtexts_by_id(
+      ii_xml           = ii_xml
+      iv_longtext_name = c_longtext_name-events
+      iv_longtext_id   = c_longtext_id-events
+      it_dokil         = lt_dokil ).
+
+    serialize_longtexts_by_id(
+      ii_xml           = ii_xml
+      iv_longtext_name = c_longtext_name-types
+      iv_longtext_id   = c_longtext_id-types
+      it_dokil         = lt_dokil ).
+
+  ENDMETHOD.
+
+
+  METHOD serialize_longtexts_by_id.
+
+    DATA lt_dokil TYPE zif_abapgit_definitions=>ty_dokil_tt.
+    FIELD-SYMBOLS <ls_dokil> LIKE LINE OF it_dokil.
+
+    LOOP AT it_dokil ASSIGNING <ls_dokil> WHERE id = iv_longtext_id.
+      INSERT <ls_dokil> INTO TABLE lt_dokil.
+    ENDLOOP.
+
+    IF lt_dokil IS NOT INITIAL.
+      serialize_longtexts(
+        ii_xml           = ii_xml
+        iv_longtext_name = iv_longtext_name
+        iv_longtext_id   = iv_longtext_id
+        it_dokil         = lt_dokil ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD serialize_docu.
 
     DATA: lt_lines      TYPE tlinetab,
@@ -615,13 +708,15 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
 
     lv_object = iv_clsname.
 
-    lt_lines = mi_object_oriented_object_fct->read_documentation(
-      iv_id          = c_longtext_id-class
-      iv_object_name = lv_object
-      iv_language    = mv_language ).
+    IF iv_has_main_docu = abap_true.
+      lt_lines = mi_object_oriented_object_fct->read_documentation(
+        iv_id          = c_longtext_id-class
+        iv_object_name = lv_object
+        iv_language    = mv_language ).
 
-    ii_xml->add( iv_name = 'LINES'
-                 ig_data = lt_lines ).
+      ii_xml->add( iv_name = 'LINES'
+                   ig_data = lt_lines ).
+    ENDIF.
 
     IF mo_i18n_params->ms_params-main_language_only = abap_true.
       RETURN.
@@ -646,25 +741,9 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
     ii_xml->add( iv_name = 'I18N_LINES'
                  ig_data = lt_i18n_lines ).
 
-    serialize_longtexts(
-      ii_xml           = ii_xml
-      iv_longtext_name = c_longtext_name-attributes
-      iv_longtext_id   = c_longtext_id-attributes ).
-
-    serialize_longtexts(
-      ii_xml           = ii_xml
-      iv_longtext_name = c_longtext_name-methods
-      iv_longtext_id   = c_longtext_id-methods ).
-
-    serialize_longtexts(
-      ii_xml           = ii_xml
-      iv_longtext_name = c_longtext_name-events
-      iv_longtext_id   = c_longtext_id-events ).
-
-    serialize_longtexts(
-      ii_xml           = ii_xml
-      iv_longtext_name = c_longtext_name-types
-      iv_longtext_id   = c_longtext_id-types ).
+    serialize_compo_longtexts(
+      ii_xml     = ii_xml
+      iv_clsname = iv_clsname ).
 
   ENDMETHOD.
 
@@ -752,7 +831,8 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
           lt_tpool            TYPE textpool_table,
           ls_clskey           TYPE seoclskey,
           lt_langu_additional TYPE zif_abapgit_lang_definitions=>ty_langus,
-          lt_language_filter  TYPE zif_abapgit_environment=>ty_system_language_filter.
+          lt_language_filter  TYPE zif_abapgit_environment=>ty_system_language_filter,
+          lv_has_main_docu    TYPE abap_bool.
 
     ls_clskey-clsname = ms_item-obj_name.
 
@@ -778,8 +858,7 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
     ENDIF.
 
     " Table d010tinf stores info. on languages in which program is maintained
-    " Select all active translations of program texts
-    " Skip main language - it was already serialized
+    " Select all active languages of program texts, including main language
     lt_language_filter = mo_i18n_params->build_language_filter( ).
 
     SELECT DISTINCT language
@@ -787,16 +866,19 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
       FROM d010tinf
       WHERE r3state  = 'A'
         AND prog     = mv_classpool_name
-        AND language IN lt_language_filter
-        AND language <> mv_language
+        AND ( language IN lt_language_filter OR language = mv_language )
       ORDER BY language.
 
     ii_xml->add( iv_name = 'VSEOCLASS'
                  ig_data = ls_vseoclass ).
 
-    lt_tpool = serialize_tpool(
-      ii_xml     = ii_xml
-      iv_clsname = ls_clskey-clsname ).
+    READ TABLE lt_langu_additional WITH KEY table_line = mv_language TRANSPORTING NO FIELDS.
+    IF sy-subrc = 0.
+      DELETE lt_langu_additional INDEX sy-tabix.
+      lt_tpool = serialize_tpool(
+        ii_xml     = ii_xml
+        iv_clsname = ls_clskey-clsname ).
+    ENDIF.
 
     IF mo_i18n_params->is_lxe_applicable( ) = abap_false.
       serialize_tpool_i18n(
@@ -813,15 +895,21 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
     SELECT DISTINCT langu
       INTO TABLE lt_langu_additional
       FROM dokhl
-      WHERE id     = 'CL'
+      WHERE id     = c_longtext_id-class
         AND object = ls_clskey-clsname
-        AND langu IN lt_language_filter
-        AND langu <> mv_language
+        AND ( langu IN lt_language_filter OR langu = mv_language )
       ORDER BY langu.
+
+    READ TABLE lt_langu_additional WITH KEY table_line = mv_language TRANSPORTING NO FIELDS.
+    lv_has_main_docu = boolc( sy-subrc = 0 ).
+    IF lv_has_main_docu = abap_true.
+      DELETE lt_langu_additional INDEX sy-tabix.
+    ENDIF.
 
     serialize_docu( ii_xml              = ii_xml
                     iv_clsname          = ls_clskey-clsname
-                    it_langu_additional = lt_langu_additional ).
+                    it_langu_additional = lt_langu_additional
+                    iv_has_main_docu    = lv_has_main_docu ).
 
     serialize_descr_class( ii_xml     = ii_xml
                            iv_clsname = ls_clskey-clsname ).
@@ -1068,10 +1156,12 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
 
     CALL FUNCTION 'SEO_BUFFER_REFRESH'
       EXPORTING
+        cifkey  = ls_class_key
         version = seoc_version_active
         force   = abap_true.
     CALL FUNCTION 'SEO_BUFFER_REFRESH'
       EXPORTING
+        cifkey  = ls_class_key
         version = seoc_version_inactive
         force   = abap_true.
 
