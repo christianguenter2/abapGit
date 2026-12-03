@@ -8,7 +8,12 @@ CLASS zcl_abapgit_objects_activation DEFINITION
       BEGIN OF ty_ddl,
         ddlname TYPE c LENGTH 40,
       END OF ty_ddl,
-      ty_ddls TYPE STANDARD TABLE OF ty_ddl WITH DEFAULT KEY.
+      ty_ddls TYPE STANDARD TABLE OF ty_ddl WITH DEFAULT KEY,
+      BEGIN OF ty_item_key,
+        obj_type TYPE tadir-object,
+        obj_name TYPE tadir-obj_name,
+      END OF ty_item_key,
+      ty_item_keys TYPE HASHED TABLE OF ty_item_key WITH UNIQUE KEY obj_type obj_name.
 
     CLASS-METHODS add
       IMPORTING
@@ -46,6 +51,18 @@ CLASS zcl_abapgit_objects_activation DEFINITION
         VALUE(rv_active) TYPE abap_bool
       RAISING
         zcx_abapgit_exception.
+    CLASS-METHODS find_inactive
+      IMPORTING
+        !it_items          TYPE zif_abapgit_definitions=>ty_items_tt
+      RETURNING
+        VALUE(rt_inactive) TYPE ty_item_keys
+      RAISING
+        zcx_abapgit_exception.
+    CLASS-METHODS set_inactive_cache
+      IMPORTING
+        !it_checked  TYPE ty_item_keys
+        !it_inactive TYPE ty_item_keys.
+    CLASS-METHODS clear_inactive_cache.
   PROTECTED SECTION.
   PRIVATE SECTION.
 
@@ -77,6 +94,10 @@ CLASS zcl_abapgit_objects_activation DEFINITION
       gt_objects TYPE TABLE OF dwinactiv .
     CLASS-DATA:
       gt_ddls TYPE ty_ddls .
+    CLASS-DATA:
+      gv_inactive_cached TYPE abap_bool,
+      gt_checked_items   TYPE ty_item_keys,
+      gt_inactive_items  TYPE ty_item_keys.
 
     CLASS-METHODS update_where_used
       IMPORTING
@@ -115,6 +136,25 @@ CLASS zcl_abapgit_objects_activation DEFINITION
         VALUE(rv_try_again) TYPE abap_bool
       RAISING
         zcx_abapgit_exception .
+    CLASS-METHODS is_ddic_check
+      IMPORTING
+        !iv_obj_type     TYPE trobjtype
+      RETURNING
+        VALUE(rv_result) TYPE abap_bool.
+    CLASS-METHODS find_inactive_ddic
+      IMPORTING
+        !it_items    TYPE zif_abapgit_definitions=>ty_items_tt
+      CHANGING
+        !ct_inactive TYPE ty_item_keys
+      RAISING
+        zcx_abapgit_exception.
+    CLASS-METHODS find_inactive_non_ddic
+      IMPORTING
+        !it_items    TYPE zif_abapgit_definitions=>ty_items_tt
+      CHANGING
+        !ct_inactive TYPE ty_item_keys
+      RAISING
+        zcx_abapgit_exception.
     CLASS-METHODS is_non_ddic_active
       IMPORTING
         !is_item         TYPE zif_abapgit_definitions=>ty_item
@@ -521,6 +561,234 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD set_inactive_cache.
+
+    gt_checked_items   = it_checked.
+    gt_inactive_items  = it_inactive.
+    gv_inactive_cached = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD clear_inactive_cache.
+
+    CLEAR: gv_inactive_cached, gt_checked_items, gt_inactive_items.
+
+  ENDMETHOD.
+
+
+  METHOD is_ddic_check.
+
+    rv_result = boolc( is_ddic_type( iv_obj_type ) = abap_true
+      AND c_para     NS iv_obj_type
+      AND c_switches NS iv_obj_type ).
+
+  ENDMETHOD.
+
+
+  METHOD find_inactive.
+
+    DATA: lt_ddic     TYPE zif_abapgit_definitions=>ty_items_tt,
+          lt_non_ddic TYPE zif_abapgit_definitions=>ty_items_tt.
+
+    FIELD-SYMBOLS <ls_item> LIKE LINE OF it_items.
+
+    IF it_items IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    LOOP AT it_items ASSIGNING <ls_item>.
+      IF is_ddic_check( <ls_item>-obj_type ) = abap_true.
+        INSERT <ls_item> INTO TABLE lt_ddic.
+      ELSE.
+        INSERT <ls_item> INTO TABLE lt_non_ddic.
+      ENDIF.
+    ENDLOOP.
+
+    IF lt_ddic IS NOT INITIAL.
+      find_inactive_ddic(
+        EXPORTING
+          it_items    = lt_ddic
+        CHANGING
+          ct_inactive = rt_inactive ).
+    ENDIF.
+
+    IF lt_non_ddic IS NOT INITIAL.
+      find_inactive_non_ddic(
+        EXPORTING
+          it_items    = lt_non_ddic
+        CHANGING
+          ct_inactive = rt_inactive ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD find_inactive_ddic.
+
+    TYPES:
+      BEGIN OF ty_ddic_name,
+        name TYPE ddobjname,
+      END OF ty_ddic_name.
+
+    DATA: lt_types TYPE SORTED TABLE OF tadir-object WITH UNIQUE KEY table_line,
+          lv_type  TYPE tadir-object,
+          lt_names TYPE STANDARD TABLE OF ty_ddic_name WITH DEFAULT KEY,
+          ls_name  TYPE ty_ddic_name,
+          lt_hits  TYPE STANDARD TABLE OF ty_ddic_name WITH DEFAULT KEY,
+          ls_key   TYPE ty_item_key.
+
+    FIELD-SYMBOLS <ls_item> LIKE LINE OF it_items.
+
+    LOOP AT it_items ASSIGNING <ls_item>.
+      INSERT <ls_item>-obj_type INTO TABLE lt_types.
+    ENDLOOP.
+
+    LOOP AT lt_types INTO lv_type.
+      CLEAR: lt_names, lt_hits.
+
+      LOOP AT it_items ASSIGNING <ls_item> WHERE obj_type = lv_type.
+        ls_name-name = <ls_item>-obj_name.
+        APPEND ls_name TO lt_names.
+      ENDLOOP.
+
+      IF lt_names IS INITIAL.
+        CONTINUE.
+      ENDIF.
+
+      CASE lv_type.
+        WHEN 'DOMA'.
+          SELECT domname FROM dd01l INTO TABLE lt_hits
+            FOR ALL ENTRIES IN lt_names
+            WHERE domname = lt_names-name AND as4local <> 'A'. "#EC CI_SUBRC
+        WHEN 'TABL'.
+          SELECT tabname FROM dd02l INTO TABLE lt_hits
+            FOR ALL ENTRIES IN lt_names
+            WHERE tabname = lt_names-name AND as4local <> 'A'. "#EC CI_SUBRC
+        WHEN 'DTEL'.
+          SELECT rollname FROM dd04l INTO TABLE lt_hits
+            FOR ALL ENTRIES IN lt_names
+            WHERE rollname = lt_names-name AND as4local <> 'A'. "#EC CI_SUBRC
+        WHEN 'VIEW' OR 'ENQU'.
+          SELECT viewname FROM dd25l INTO TABLE lt_hits
+            FOR ALL ENTRIES IN lt_names
+            WHERE viewname = lt_names-name AND as4local <> 'A'. "#EC CI_SUBRC
+        WHEN 'SHLP'.
+          SELECT shlpname FROM dd30l INTO TABLE lt_hits
+            FOR ALL ENTRIES IN lt_names
+            WHERE shlpname = lt_names-name AND as4local <> 'A'. "#EC CI_SUBRC
+        WHEN 'TTYP'.
+          SELECT typename FROM dd40l INTO TABLE lt_hits
+            FOR ALL ENTRIES IN lt_names
+            WHERE typename = lt_names-name AND as4local <> 'A'. "#EC CI_SUBRC
+        WHEN OTHERS.
+          LOOP AT it_items ASSIGNING <ls_item> WHERE obj_type = lv_type.
+            IF is_ddic_active( <ls_item> ) = abap_false.
+              ls_key-obj_type = <ls_item>-obj_type.
+              ls_key-obj_name = <ls_item>-obj_name.
+              INSERT ls_key INTO TABLE ct_inactive.
+            ENDIF.
+          ENDLOOP.
+          CONTINUE.
+      ENDCASE.
+
+      IF lt_hits IS INITIAL.
+        CONTINUE.
+      ENDIF.
+
+      SORT lt_hits BY name.
+      LOOP AT it_items ASSIGNING <ls_item> WHERE obj_type = lv_type.
+        READ TABLE lt_hits TRANSPORTING NO FIELDS WITH KEY name = <ls_item>-obj_name BINARY SEARCH.
+        IF sy-subrc = 0 AND is_ddic_active( <ls_item> ) = abap_false.
+          ls_key-obj_type = <ls_item>-obj_type.
+          ls_key-obj_name = <ls_item>-obj_name.
+          INSERT ls_key INTO TABLE ct_inactive.
+        ENDIF.
+      ENDLOOP.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD find_inactive_non_ddic.
+
+    TYPES:
+      BEGIN OF ty_dwinactiv_key,
+        object   TYPE dwinactiv-object,
+        obj_name TYPE dwinactiv-obj_name,
+      END OF ty_dwinactiv_key.
+
+    DATA: lt_dwinactiv  TYPE STANDARD TABLE OF ty_dwinactiv_key WITH DEFAULT KEY,
+          lt_candidates TYPE ty_item_keys,
+          ls_e071       TYPE e071,
+          ls_tadir      TYPE tadir,
+          ls_key        TYPE ty_item_key.
+
+    FIELD-SYMBOLS: <ls_dwin> LIKE LINE OF lt_dwinactiv,
+                   <ls_item> LIKE LINE OF it_items.
+
+    SELECT DISTINCT object obj_name FROM dwinactiv INTO TABLE lt_dwinactiv
+      ORDER BY object obj_name. "#EC CI_NOWHERE
+
+    LOOP AT lt_dwinactiv ASSIGNING <ls_dwin>.
+      " Direct match for R3TR entries stored under their own type/name
+      IF strlen( <ls_dwin>-obj_name ) <= 40.
+        ls_key-obj_type = <ls_dwin>-object.
+        ls_key-obj_name = <ls_dwin>-obj_name.
+        INSERT ls_key INTO TABLE lt_candidates.
+      ENDIF.
+
+      " Resolve LIMU subobjects (CLAS, PROG, FUGR, WAPA, WDYN, etc.) to their R3TR owner
+      CLEAR: ls_e071, ls_tadir.
+      ls_e071-pgmid    = 'LIMU'.
+      ls_e071-object   = <ls_dwin>-object.
+      ls_e071-obj_name = <ls_dwin>-obj_name.
+      CALL FUNCTION 'TR_CHECK_TYPE'
+        EXPORTING
+          wi_e071  = ls_e071
+        IMPORTING
+          we_tadir = ls_tadir.
+      IF ls_tadir-object IS NOT INITIAL AND ls_tadir-obj_name IS NOT INITIAL.
+        IF ls_tadir-object = 'CLAS'.
+          SHIFT ls_tadir-obj_name RIGHT DELETING TRAILING '='.
+          SHIFT ls_tadir-obj_name LEFT DELETING LEADING space.
+        ENDIF.
+        ls_key-obj_type = ls_tadir-object.
+        ls_key-obj_name = ls_tadir-obj_name.
+        INSERT ls_key INTO TABLE lt_candidates.
+      ENDIF.
+
+      " Standalone PROG whose name resembles a FUGR include (e.g. L*) maps to FUGR above
+      IF <ls_dwin>-object = 'REPS' OR <ls_dwin>-object = 'CUAD' OR
+         <ls_dwin>-object = 'REPT' OR <ls_dwin>-object = 'DYNP'.
+        ls_key-obj_type = 'PROG'.
+        ls_key-obj_name = <ls_dwin>-obj_name(40).
+        INSERT ls_key INTO TABLE lt_candidates.
+      ENDIF.
+    ENDLOOP.
+
+    LOOP AT it_items ASSIGNING <ls_item>.
+      " ENHO (upgrade flag in ENHHEADER/ENHOBJ) and WDYC/WDYV have checks beyond DWINACTIV
+      IF <ls_item>-obj_type <> 'ENHO' AND
+         <ls_item>-obj_type <> 'WDYC' AND
+         <ls_item>-obj_type <> 'WDYV'.
+        READ TABLE lt_candidates TRANSPORTING NO FIELDS
+          WITH TABLE KEY obj_type = <ls_item>-obj_type obj_name = <ls_item>-obj_name.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+      ENDIF.
+
+      IF is_non_ddic_active( <ls_item> ) = abap_false.
+        ls_key-obj_type = <ls_item>-obj_type.
+        ls_key-obj_name = <ls_item>-obj_name.
+        INSERT ls_key INTO TABLE ct_inactive.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
   METHOD is_active.
 
     " Checks if object is active or not
@@ -528,9 +796,18 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
     " Note: If object does not exist, this method returns true
     " is_not_inactive might be a better name but we avoid the double negative
 
-    IF is_ddic_type( is_item-obj_type ) = abap_true
-      AND c_para     NS is_item-obj_type
-      AND c_switches NS is_item-obj_type.
+    IF gv_inactive_cached = abap_true.
+      READ TABLE gt_checked_items TRANSPORTING NO FIELDS
+        WITH TABLE KEY obj_type = is_item-obj_type obj_name = is_item-obj_name.
+      IF sy-subrc = 0.
+        READ TABLE gt_inactive_items TRANSPORTING NO FIELDS
+          WITH TABLE KEY obj_type = is_item-obj_type obj_name = is_item-obj_name.
+        rv_active = boolc( sy-subrc <> 0 ).
+        RETURN.
+      ENDIF.
+    ENDIF.
+
+    IF is_ddic_check( is_item-obj_type ) = abap_true.
       rv_active = is_ddic_active( is_item ).
     ELSE.
       rv_active = is_non_ddic_active( is_item ).
