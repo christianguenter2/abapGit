@@ -794,10 +794,12 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
 
     CALL FUNCTION 'SEO_BUFFER_REFRESH'
       EXPORTING
+        cifkey  = ls_interface_key
         version = seoc_version_active
         force   = abap_true.
     CALL FUNCTION 'SEO_BUFFER_REFRESH'
       EXPORTING
+        cifkey  = ls_interface_key
         version = seoc_version_inactive
         force   = abap_true.
 
