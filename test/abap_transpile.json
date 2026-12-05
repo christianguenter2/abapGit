@@ -168,7 +168,8 @@
       {"object": "ZCL_ABAPGIT_ABAP_LANGUAGE_VERS", "class": "ltcl_abap_language_version", "method": "is_import_allowed", "note": "CL_ABAP_LANGUAGE_VERSION/_CFG"},
 
       {"object": "ZCL_ABAPGIT_OBJECTS_ACTIVATION", "class": "ltcl_tests", "method": "get_ddic_type", "note": "function module DD_E071_TO_DD"},
-      {"object": "ZCL_ABAPGIT_OBJECTS_ACTIVATION", "class": "ltcl_tests", "method": "is_active", "note": "function module DDIF_STATE_GET"}
+      {"object": "ZCL_ABAPGIT_OBJECTS_ACTIVATION", "class": "ltcl_tests", "method": "is_active", "note": "function module DDIF_STATE_GET"},
+      {"object": "ZCL_ABAPGIT_OBJECTS_ACTIVATION", "class": "ltcl_tests", "method": "dwinactiv_to_r3tr", "note": "function module TR_CHECK_TYPE"}
     ]
   }
 }

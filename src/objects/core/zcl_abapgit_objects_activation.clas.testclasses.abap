@@ -9,10 +9,12 @@ CLASS ltcl_tests DEFINITION FOR TESTING RISK LEVEL HARMLESS
 
     METHODS:
       setup,
+      teardown,
       is_active FOR TESTING RAISING zcx_abapgit_exception,
       is_ddic_type FOR TESTING,
       get_ddic_type FOR TESTING RAISING zcx_abapgit_exception,
-      inactive_cache FOR TESTING RAISING zcx_abapgit_exception.
+      inactive_cache FOR TESTING RAISING zcx_abapgit_exception,
+      dwinactiv_to_r3tr FOR TESTING.
 
 ENDCLASS.
 
@@ -20,6 +22,10 @@ CLASS ltcl_tests IMPLEMENTATION.
 
   METHOD setup.
     CREATE OBJECT mo_cut.
+  ENDMETHOD.
+
+  METHOD teardown.
+    zcl_abapgit_objects_activation=>clear_inactive_cache( ).
   ENDMETHOD.
 
   METHOD is_active.
@@ -206,6 +212,48 @@ CLASS ltcl_tests IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = zcl_abapgit_objects_activation=>gv_inactive_cached
       exp = abap_false ).
+
+  ENDMETHOD.
+
+  METHOD dwinactiv_to_r3tr.
+
+    DATA lt_candidates TYPE zcl_abapgit_objects_activation=>ty_item_keys.
+
+    " Inactive method implementations are stored by include name
+    zcl_abapgit_objects_activation=>dwinactiv_to_r3tr(
+      EXPORTING
+        iv_object     = 'METH'
+        iv_obj_name   = 'ZCL_ABAPGIT_HTML==============CM001'
+      CHANGING
+        ct_candidates = lt_candidates ).
+
+    READ TABLE lt_candidates TRANSPORTING NO FIELDS
+      WITH TABLE KEY obj_type = 'CLAS' obj_name = 'ZCL_ABAPGIT_HTML'.
+    cl_abap_unit_assert=>assert_subrc( ).
+
+    CLEAR lt_candidates.
+    zcl_abapgit_objects_activation=>dwinactiv_to_r3tr(
+      EXPORTING
+        iv_object     = 'CINC'
+        iv_obj_name   = 'ZCL_ABAPGIT_HTML==============CCIMP'
+      CHANGING
+        ct_candidates = lt_candidates ).
+
+    READ TABLE lt_candidates TRANSPORTING NO FIELDS
+      WITH TABLE KEY obj_type = 'CLAS' obj_name = 'ZCL_ABAPGIT_HTML'.
+    cl_abap_unit_assert=>assert_subrc( ).
+
+    CLEAR lt_candidates.
+    zcl_abapgit_objects_activation=>dwinactiv_to_r3tr(
+      EXPORTING
+        iv_object     = 'FUNC'
+        iv_obj_name   = 'Z_ABAPGIT_SERIALIZE_BATCH'
+      CHANGING
+        ct_candidates = lt_candidates ).
+
+    READ TABLE lt_candidates TRANSPORTING NO FIELDS
+      WITH TABLE KEY obj_type = 'FUGR' obj_name = 'ZABAPGIT_PARALLEL'.
+    cl_abap_unit_assert=>assert_subrc( ).
 
   ENDMETHOD.
 
