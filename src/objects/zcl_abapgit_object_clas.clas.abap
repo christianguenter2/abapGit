@@ -76,6 +76,7 @@ CLASS zcl_abapgit_object_clas DEFINITION
           !ii_xml              TYPE REF TO zif_abapgit_xml_output
           !it_langu_additional TYPE zif_abapgit_lang_definitions=>ty_langus OPTIONAL
           !iv_clsname          TYPE seoclsname
+          !iv_has_main_docu    TYPE abap_bool DEFAULT abap_true
         RAISING
           zcx_abapgit_exception,
       serialize_tpool
@@ -617,13 +618,16 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
 
     lv_object = iv_clsname.
 
-    lt_lines = mi_object_oriented_object_fct->read_documentation(
-      iv_id          = c_longtext_id-class
-      iv_object_name = lv_object
-      iv_language    = mv_language ).
+    " Without a DOKHL header there is nothing to read, and empty LINES are not written
+    IF iv_has_main_docu = abap_true.
+      lt_lines = mi_object_oriented_object_fct->read_documentation(
+        iv_id          = c_longtext_id-class
+        iv_object_name = lv_object
+        iv_language    = mv_language ).
 
-    ii_xml->add( iv_name = 'LINES'
-                 ig_data = lt_lines ).
+      ii_xml->add( iv_name = 'LINES'
+                   ig_data = lt_lines ).
+    ENDIF.
 
     IF mo_i18n_params->ms_params-main_language_only = abap_true.
       RETURN.
@@ -754,7 +758,8 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
           lt_tpool            TYPE textpool_table,
           ls_clskey           TYPE seoclskey,
           lt_langu_additional TYPE zif_abapgit_lang_definitions=>ty_langus,
-          lt_language_filter  TYPE zif_abapgit_environment=>ty_system_language_filter.
+          lt_language_filter  TYPE zif_abapgit_environment=>ty_system_language_filter,
+          lv_has_main_docu    TYPE abap_bool.
 
     ls_clskey-clsname = ms_item-obj_name.
 
@@ -817,15 +822,21 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
     SELECT DISTINCT langu
       INTO TABLE lt_langu_additional
       FROM dokhl
-      WHERE id     = 'CL'
+      WHERE id     = c_longtext_id-class
         AND object = ls_clskey-clsname
-        AND langu IN lt_language_filter
-        AND langu <> mv_language
+        AND ( langu IN lt_language_filter OR langu = mv_language )
       ORDER BY langu.
+
+    READ TABLE lt_langu_additional WITH KEY table_line = mv_language TRANSPORTING NO FIELDS.
+    lv_has_main_docu = boolc( sy-subrc = 0 ).
+    IF lv_has_main_docu = abap_true.
+      DELETE lt_langu_additional INDEX sy-tabix.
+    ENDIF.
 
     serialize_docu( ii_xml              = ii_xml
                     iv_clsname          = ls_clskey-clsname
-                    it_langu_additional = lt_langu_additional ).
+                    it_langu_additional = lt_langu_additional
+                    iv_has_main_docu    = lv_has_main_docu ).
 
     serialize_descr_class( ii_xml     = ii_xml
                            iv_clsname = ls_clskey-clsname ).
