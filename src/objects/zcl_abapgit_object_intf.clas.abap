@@ -42,6 +42,7 @@ CLASS zcl_abapgit_object_intf DEFINITION PUBLIC FINAL INHERITING FROM zcl_abapgi
       IMPORTING
                 !it_langu_additional TYPE zif_abapgit_lang_definitions=>ty_langus OPTIONAL
                 !iv_clsname          TYPE seoclsname
+                !iv_has_main_docu    TYPE abap_bool DEFAULT abap_true
       RETURNING VALUE(rs_docu)       TYPE ty_docu
       RAISING
                 zcx_abapgit_exception.
@@ -440,12 +441,15 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
 
     lv_object = iv_clsname.
 
-    lt_lines = mi_object_oriented_object_fct->read_documentation(
-      iv_id          = c_longtext_id-interface
-      iv_object_name = lv_object
-      iv_language    = mv_language ).
+    " Without a DOKHL header there is nothing to read
+    IF iv_has_main_docu = abap_true.
+      lt_lines = mi_object_oriented_object_fct->read_documentation(
+        iv_id          = c_longtext_id-interface
+        iv_object_name = lv_object
+        iv_language    = mv_language ).
 
-    rs_docu-lines = lt_lines.
+      rs_docu-lines = lt_lines.
+    ENDIF.
 
     IF mo_i18n_params->ms_params-main_language_only = abap_true.
       RETURN.
@@ -483,7 +487,8 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
       lo_i18n_file                 TYPE REF TO zif_abapgit_i18n_file,
       lt_languages_for_translation TYPE zif_abapgit_definitions=>ty_languages,
       lt_longtext_ids              TYPE zif_abapgit_longtexts=>ty_longtext_ids,
-      ls_longtext_id               LIKE LINE OF lt_longtext_ids.
+      ls_longtext_id               LIKE LINE OF lt_longtext_ids,
+      lv_has_main_docu             TYPE abap_bool.
 
     ls_clskey-clsname = ms_item-obj_name.
 
@@ -491,19 +496,25 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
 
     clear_abap_language_version( CHANGING cv_abap_language_version = ls_intf-vseointerf-unicode ).
 
-    " Select all active translations of documentation
-    " Skip main language - it was already serialized
+    " Select all languages of documentation, including the main language,
+    " so that reading the main language documentation can be skipped when there is none
     SELECT DISTINCT langu
       INTO TABLE lt_langu_additional
       FROM dokhl
       WHERE id     = c_longtext_id-interface
         AND object = ls_clskey-clsname
-        AND langu  <> mv_language
       ORDER BY langu.
+
+    READ TABLE lt_langu_additional WITH KEY table_line = mv_language TRANSPORTING NO FIELDS.
+    lv_has_main_docu = boolc( sy-subrc = 0 ).
+    IF lv_has_main_docu = abap_true.
+      DELETE lt_langu_additional INDEX sy-tabix.
+    ENDIF.
 
     ls_intf-docu = serialize_docu(
       iv_clsname          = ls_clskey-clsname
-      it_langu_additional = lt_langu_additional ).
+      it_langu_additional = lt_langu_additional
+      iv_has_main_docu    = lv_has_main_docu ).
 
     ls_intf-description_int = serialize_descr_class( ls_clskey-clsname ).
     ls_intf-description     = serialize_descr_compo( ls_clskey-clsname ).
