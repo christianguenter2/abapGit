@@ -155,6 +155,12 @@ CLASS zcl_abapgit_objects_activation DEFINITION
         !ct_inactive TYPE ty_item_keys
       RAISING
         zcx_abapgit_exception.
+    CLASS-METHODS dwinactiv_to_r3tr
+      IMPORTING
+        !iv_object     TYPE dwinactiv-object
+        !iv_obj_name   TYPE dwinactiv-obj_name
+      CHANGING
+        !ct_candidates TYPE ty_item_keys.
     CLASS-METHODS is_non_ddic_active
       IMPORTING
         !is_item         TYPE zif_abapgit_definitions=>ty_item
@@ -710,6 +716,50 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD dwinactiv_to_r3tr.
+
+    DATA: ls_e071  TYPE e071,
+          ls_tadir TYPE tadir,
+          ls_key   TYPE ty_item_key.
+
+    " Direct match for R3TR entries stored under their own type/name
+    IF strlen( iv_obj_name ) <= 40.
+      ls_key-obj_type = iv_object.
+      ls_key-obj_name = iv_obj_name.
+      INSERT ls_key INTO TABLE ct_candidates.
+    ENDIF.
+
+    " Resolve LIMU subobjects (CLAS, PROG, FUGR, WAPA, WDYN, etc.) to their R3TR owner
+    ls_e071-pgmid    = 'LIMU'.
+    ls_e071-object   = iv_object.
+    ls_e071-obj_name = iv_obj_name.
+    CALL FUNCTION 'TR_CHECK_TYPE'
+      EXPORTING
+        wi_e071  = ls_e071
+      IMPORTING
+        we_tadir = ls_tadir.
+    IF ls_tadir-object IS NOT INITIAL AND ls_tadir-obj_name IS NOT INITIAL.
+      IF ls_tadir-object = 'CLAS'.
+        " METH entries are stored by include name, which resolves to the class name padded with '='
+        ls_tadir-obj_name = ls_tadir-obj_name(30).
+        REPLACE ALL OCCURRENCES OF '=' IN ls_tadir-obj_name WITH ``.
+      ENDIF.
+      ls_key-obj_type = ls_tadir-object.
+      ls_key-obj_name = ls_tadir-obj_name.
+      INSERT ls_key INTO TABLE ct_candidates.
+    ENDIF.
+
+    " Standalone PROG whose name resembles a FUGR include (e.g. L*) maps to FUGR above
+    IF iv_object = 'REPS' OR iv_object = 'CUAD' OR
+       iv_object = 'REPT' OR iv_object = 'DYNP'.
+      ls_key-obj_type = 'PROG'.
+      ls_key-obj_name = iv_obj_name(40).
+      INSERT ls_key INTO TABLE ct_candidates.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD find_inactive_non_ddic.
 
     TYPES:
@@ -720,8 +770,6 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
 
     DATA: lt_dwinactiv  TYPE STANDARD TABLE OF ty_dwinactiv_key WITH DEFAULT KEY,
           lt_candidates TYPE ty_item_keys,
-          ls_e071       TYPE e071,
-          ls_tadir      TYPE tadir,
           ls_key        TYPE ty_item_key.
 
     FIELD-SYMBOLS: <ls_dwin> LIKE LINE OF lt_dwinactiv,
@@ -731,40 +779,12 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
       ORDER BY object obj_name. "#EC CI_NOWHERE
 
     LOOP AT lt_dwinactiv ASSIGNING <ls_dwin>.
-      " Direct match for R3TR entries stored under their own type/name
-      IF strlen( <ls_dwin>-obj_name ) <= 40.
-        ls_key-obj_type = <ls_dwin>-object.
-        ls_key-obj_name = <ls_dwin>-obj_name.
-        INSERT ls_key INTO TABLE lt_candidates.
-      ENDIF.
-
-      " Resolve LIMU subobjects (CLAS, PROG, FUGR, WAPA, WDYN, etc.) to their R3TR owner
-      CLEAR: ls_e071, ls_tadir.
-      ls_e071-pgmid    = 'LIMU'.
-      ls_e071-object   = <ls_dwin>-object.
-      ls_e071-obj_name = <ls_dwin>-obj_name.
-      CALL FUNCTION 'TR_CHECK_TYPE'
+      dwinactiv_to_r3tr(
         EXPORTING
-          wi_e071  = ls_e071
-        IMPORTING
-          we_tadir = ls_tadir.
-      IF ls_tadir-object IS NOT INITIAL AND ls_tadir-obj_name IS NOT INITIAL.
-        IF ls_tadir-object = 'CLAS'.
-          SHIFT ls_tadir-obj_name RIGHT DELETING TRAILING '='.
-          SHIFT ls_tadir-obj_name LEFT DELETING LEADING space.
-        ENDIF.
-        ls_key-obj_type = ls_tadir-object.
-        ls_key-obj_name = ls_tadir-obj_name.
-        INSERT ls_key INTO TABLE lt_candidates.
-      ENDIF.
-
-      " Standalone PROG whose name resembles a FUGR include (e.g. L*) maps to FUGR above
-      IF <ls_dwin>-object = 'REPS' OR <ls_dwin>-object = 'CUAD' OR
-         <ls_dwin>-object = 'REPT' OR <ls_dwin>-object = 'DYNP'.
-        ls_key-obj_type = 'PROG'.
-        ls_key-obj_name = <ls_dwin>-obj_name(40).
-        INSERT ls_key INTO TABLE lt_candidates.
-      ENDIF.
+          iv_object     = <ls_dwin>-object
+          iv_obj_name   = <ls_dwin>-obj_name
+        CHANGING
+          ct_candidates = lt_candidates ).
     ENDLOOP.
 
     LOOP AT it_items ASSIGNING <ls_item>.
