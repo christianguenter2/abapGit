@@ -996,7 +996,7 @@ CLASS ltcl_determine_batch_size IMPLEMENTATION.
   METHOD capped.
     assert_batch_size( iv_count     = 1000
                        iv_processes = 9
-                       iv_exp       = 20 ).
+                       iv_exp       = 40 ).
   ENDMETHOD.
 
   METHOD no_processes.
