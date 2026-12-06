@@ -440,14 +440,11 @@ CLASS zcl_abapgit_object_ddls IMPLEMENTATION.
 
   METHOD zif_abapgit_object~exists.
 
-    DATA: lv_ddlname TYPE c LENGTH 40,
-          lv_found   TYPE c LENGTH 40.
-
-    lv_ddlname = to_upper( ms_item-obj_name ).
+    DATA lv_ddlname TYPE c LENGTH 40.
 
     TRY.
-        SELECT SINGLE ddlname FROM ('DDDDLSRC') INTO lv_found
-          WHERE ddlname = lv_ddlname
+        SELECT SINGLE ddlname FROM ('DDDDLSRC') INTO lv_ddlname
+          WHERE ddlname = ms_item-obj_name
             AND as4local IN ('A', 'N').
         rv_bool = boolc( sy-subrc = 0 ).
       CATCH cx_sy_dynamic_osql_semantics.
