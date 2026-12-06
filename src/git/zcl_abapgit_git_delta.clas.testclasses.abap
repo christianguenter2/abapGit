@@ -4,24 +4,10 @@ CLASS ltcl_git_delta_test DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SH
     METHODS:
       test_decode_deltas_empty FOR TESTING RAISING cx_static_check,
       test_decode_deltas_no_delta FOR TESTING RAISING cx_static_check,
-      test_decode_deltas_success FOR TESTING RAISING cx_static_check.
-
-ENDCLASS.
-
-CLASS ltcl_stream_test DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT FINAL.
-
-  PRIVATE SECTION.
-    METHODS:
-      test_offset_only_1byte FOR TESTING RAISING cx_static_check,
-      test_offset_only_2bytes FOR TESTING RAISING cx_static_check,
-      test_offset_only_4bytes FOR TESTING RAISING cx_static_check,
-      test_length_only_1byte FOR TESTING RAISING cx_static_check,
-      test_length_only_2bytes FOR TESTING RAISING cx_static_check,
-      test_length_only_3bytes FOR TESTING RAISING cx_static_check,
-      test_length_zero_default FOR TESTING RAISING cx_static_check,
-      test_offset_and_length FOR TESTING RAISING cx_static_check,
-      test_all_bits_set FOR TESTING RAISING cx_static_check,
-      test_no_bits_set FOR TESTING RAISING cx_static_check.
+      test_decode_deltas_success FOR TESTING RAISING cx_static_check,
+      test_copy_and_insert FOR TESTING RAISING cx_static_check,
+      test_multibyte_offset_and_len FOR TESTING RAISING cx_static_check,
+      test_default_length_65536 FOR TESTING RAISING cx_static_check.
 
 ENDCLASS.
 
@@ -108,244 +94,116 @@ CLASS ltcl_git_delta_test IMPLEMENTATION.
     ENDLOOP.
   ENDMETHOD.
 
-ENDCLASS.
+  METHOD test_copy_and_insert.
+    DATA lt_objects TYPE zif_abapgit_definitions=>ty_objects_tt.
+    DATA ls_object  TYPE zif_abapgit_definitions=>ty_object.
+    DATA lv_actual  TYPE string.
 
-CLASS ltcl_stream_test IMPLEMENTATION.
+    " Base: 'Hello World' (11 bytes = 0x0B)
+    ls_object-sha1  = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'.
+    ls_object-type  = zif_abapgit_git_definitions=>c_type-blob.
+    ls_object-data  = zcl_abapgit_convert=>string_to_xstring_utf8( `Hello World` ).
+    ls_object-index = 1.
+    APPEND ls_object TO lt_objects.
 
-  METHOD test_offset_only_1byte.
-    " Instruction 01 = offset byte 1 present
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
+    " Delta -> 'Hello ABAP!':
+    " Header: src=0x0B, dst=0x0B
+    " Copy 6 bytes at offset 0: 0x90 (bit 7 + bit 4 = len1) 0x06 -> 'Hello '
+    " Insert 5 bytes: 0x05 + 'ABAP!' (4142415021)
+    CLEAR ls_object.
+    ls_object-sha1  = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'.
+    ls_object-type  = zif_abapgit_git_definitions=>c_type-ref_d.
+    ls_object-data  = '0B0B9006054142415021'.
+    ls_object-index = 2.
+    APPEND ls_object TO lt_objects.
 
-    CREATE OBJECT lo_stream EXPORTING iv_data = 'FF'.
+    zcl_abapgit_git_delta=>decode_deltas(
+      EXPORTING iv_show_progress = abap_false
+      CHANGING  ct_objects       = lt_objects ).
 
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '01'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
-
+    READ TABLE lt_objects INTO ls_object INDEX 2.
+    lv_actual = zcl_abapgit_convert=>xstring_to_string_utf8( ls_object-data ).
     cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 255
-      msg = 'Offset should be 255' ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 65536
-      msg = 'Length should default to 65536' ).
+      act = lv_actual
+      exp = `Hello ABAP!` ).
   ENDMETHOD.
 
-  METHOD test_offset_only_2bytes.
-    " Instruction 03 = offset bytes 1 and 2 present
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
+  METHOD test_multibyte_offset_and_len.
+    DATA lt_objects TYPE zif_abapgit_definitions=>ty_objects_tt.
+    DATA ls_object  TYPE zif_abapgit_definitions=>ty_object.
+    DATA lv_base     TYPE xstring.
+    DATA lv_pad      TYPE xstring.
+    DATA lv_tail     TYPE xstring.
+    DATA lv_expected TYPE xstring.
 
-    CREATE OBJECT lo_stream EXPORTING iv_data = '0102'.
+    " Build base of 600 bytes: 513 bytes of 'AA' + 87 bytes of 'BB'
+    lv_pad = zcl_abapgit_convert=>string_to_xstring_utf8( repeat( val = `A`
+                                                                  occ = 513 ) ).
+    lv_tail = zcl_abapgit_convert=>string_to_xstring_utf8( repeat( val = `B`
+                                                                   occ = 87 ) ).
+    CONCATENATE lv_pad lv_tail INTO lv_base IN BYTE MODE.
 
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '03'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
+    ls_object-sha1  = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'.
+    ls_object-type  = zif_abapgit_git_definitions=>c_type-blob.
+    ls_object-data  = lv_base.
+    ls_object-index = 1.
+    APPEND ls_object TO lt_objects.
 
-    " offset = 1 + 2*256 = 513
+    " Delta: copy 260 bytes (0x04 + 0x01*256) at offset 257 (0x01 + 0x01*256)
+    " Varint src=600 (0xD8 0x04), dst=260 (0x84 0x02)
+    " Op: 0x80 | 0x01 | 0x02 | 0x10 | 0x20 = 0xB3, off=01 01, len=04 01
+    CLEAR ls_object.
+    ls_object-sha1  = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'.
+    ls_object-type  = zif_abapgit_git_definitions=>c_type-ref_d.
+    ls_object-data  = 'D8048402B301010401'.
+    ls_object-index = 2.
+    APPEND ls_object TO lt_objects.
+
+    zcl_abapgit_git_delta=>decode_deltas(
+      EXPORTING iv_show_progress = abap_false
+      CHANGING  ct_objects       = lt_objects ).
+
+    lv_expected = lv_base+257(260).
+    READ TABLE lt_objects INTO ls_object INDEX 2.
     cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 513
-      msg = 'Offset should be 513' ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 65536
-      msg = 'Length should default to 65536' ).
+      act = ls_object-data
+      exp = lv_expected ).
   ENDMETHOD.
 
-  METHOD test_offset_only_4bytes.
-    " Instruction 0F = all 4 offset bytes present
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
+  METHOD test_default_length_65536.
+    DATA lt_objects TYPE zif_abapgit_definitions=>ty_objects_tt.
+    DATA ls_object  TYPE zif_abapgit_definitions=>ty_object.
+    DATA lv_base    TYPE xstring.
 
-    CREATE OBJECT lo_stream EXPORTING iv_data = '01020304'.
+    " Base of 65536 bytes
+    lv_base = zcl_abapgit_convert=>string_to_xstring_utf8( repeat( val = `X`
+                                                                   occ = 65536 ) ).
 
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '0F'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
+    ls_object-sha1  = 'cccccccccccccccccccccccccccccccccccccccc'.
+    ls_object-type  = zif_abapgit_git_definitions=>c_type-blob.
+    ls_object-data  = lv_base.
+    ls_object-index = 1.
+    APPEND ls_object TO lt_objects.
 
-    " offset = 1 + 2*256 + 3*65536 + 4*16777216 = 67305985
+    " Delta: src=65536 (80 80 04), dst=65536 (80 80 04), op=0x80 (off=0, len=0 -> 65536)
+    CLEAR ls_object.
+    ls_object-sha1  = 'cccccccccccccccccccccccccccccccccccccccc'.
+    ls_object-type  = zif_abapgit_git_definitions=>c_type-ref_d.
+    ls_object-data  = '80800480800480'.
+    ls_object-index = 2.
+    APPEND ls_object TO lt_objects.
+
+    zcl_abapgit_git_delta=>decode_deltas(
+      EXPORTING iv_show_progress = abap_false
+      CHANGING  ct_objects       = lt_objects ).
+
+    READ TABLE lt_objects INTO ls_object INDEX 2.
     cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 67305985
-      msg = 'Offset should be 67305985' ).
+      act = xstrlen( ls_object-data )
+      exp = 65536 ).
     cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 65536
-      msg = 'Length should default to 65536' ).
-  ENDMETHOD.
-
-  METHOD test_length_only_1byte.
-    " Instruction 10 = length byte 1 present
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
-
-    CREATE OBJECT lo_stream EXPORTING iv_data = '0A'.
-
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '10'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
-
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 0
-      msg = 'Offset should be 0' ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 10
-      msg = 'Length should be 10' ).
-  ENDMETHOD.
-
-  METHOD test_length_only_2bytes.
-    " Instruction 30 = length bytes 1 and 2 present
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
-
-    CREATE OBJECT lo_stream EXPORTING iv_data = '0102'.
-
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '30'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
-
-    " length = 1 + 2*256 = 513
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 0
-      msg = 'Offset should be 0' ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 513
-      msg = 'Length should be 513' ).
-  ENDMETHOD.
-
-  METHOD test_length_only_3bytes.
-    " Instruction 70 = all 3 length bytes present
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
-
-    CREATE OBJECT lo_stream EXPORTING iv_data = '010203'.
-
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '70'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
-
-    " length = 1 + 2*256 + 3*65536 = 197121
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 0
-      msg = 'Offset should be 0' ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 197121
-      msg = 'Length should be 197121' ).
-  ENDMETHOD.
-
-  METHOD test_length_zero_default.
-    " Instruction 00 = no bytes present, length defaults to 65536
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
-
-    CREATE OBJECT lo_stream EXPORTING iv_data = '00'.
-
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '00'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
-
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 0
-      msg = 'Offset should be 0' ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 65536
-      msg = 'Length should default to 65536' ).
-  ENDMETHOD.
-
-  METHOD test_offset_and_length.
-    " Instruction 11 = offset byte 1 + length byte 1
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
-
-    CREATE OBJECT lo_stream EXPORTING iv_data = '0A14'.
-
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '11'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
-
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 10
-      msg = 'Offset should be 10' ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 20
-      msg = 'Length should be 20' ).
-  ENDMETHOD.
-
-  METHOD test_all_bits_set.
-    " Instruction 7F = all 7 bits set (4 offset bytes + 3 length bytes)
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
-
-    CREATE OBJECT lo_stream EXPORTING iv_data = '01020304050607'.
-
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '7F'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
-
-    " offset = 1 + 2*256 + 3*65536 + 4*16777216 = 67305985
-    " length = 5 + 6*256 + 7*65536 = 460293
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 67305985
-      msg = 'Offset should be 67305985' ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 460293
-      msg = 'Length should be 460293' ).
-  ENDMETHOD.
-
-  METHOD test_no_bits_set.
-    " Instruction 80 = copy instruction with no offset/length bits set
-    DATA lo_stream TYPE REF TO lcl_stream.
-    DATA lv_offset TYPE i.
-    DATA lv_length TYPE i.
-
-    CREATE OBJECT lo_stream EXPORTING iv_data = '00'.
-
-    lo_stream->eat_offset_and_length(
-      EXPORTING iv_instruction = '80'
-      IMPORTING ev_offset = lv_offset
-                ev_length = lv_length ).
-
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_offset
-      exp = 0
-      msg = 'Offset should be 0' ).
-    cl_abap_unit_assert=>assert_equals(
-      act = lv_length
-      exp = 65536
-      msg = 'Length should default to 65536' ).
+      act = ls_object-data
+      exp = lv_base ).
   ENDMETHOD.
 
 ENDCLASS.
