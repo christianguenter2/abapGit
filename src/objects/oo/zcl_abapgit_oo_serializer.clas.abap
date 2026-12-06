@@ -47,6 +47,18 @@ CLASS zcl_abapgit_oo_serializer DEFINITION
   PRIVATE SECTION.
 
     DATA mv_skip_testclass TYPE abap_bool .
+    CLASS-DATA gv_cached_clsname TYPE seoclsname .
+    CLASS-DATA gt_existing_includes TYPE STANDARD TABLE OF progname WITH DEFAULT KEY .
+
+    METHODS build_include_name
+      IMPORTING
+        !is_clskey        TYPE seoclskey
+        !iv_type          TYPE seop_include_ext_app
+      RETURNING
+        VALUE(rv_program) TYPE progname .
+    METHODS preload_local_includes
+      IMPORTING
+        !is_clskey TYPE seoclskey .
 
     METHODS calculate_skip_testclass
       IMPORTING
@@ -129,10 +141,51 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD read_include.
+  METHOD build_include_name.
 
     DATA ls_include TYPE progstruc.
-    DATA lv_program TYPE syrepid.
+
+    ls_include-rootname = is_clskey-clsname.
+    OVERLAY ls_include-rootname WITH '=============================='.
+    ls_include-categorya = iv_type(1).
+    ls_include-codea = iv_type+1(4).
+
+    rv_program = ls_include.
+
+  ENDMETHOD.
+
+
+  METHOD preload_local_includes.
+
+    DATA lt_names TYPE STANDARD TABLE OF progname WITH DEFAULT KEY.
+
+    IF gv_cached_clsname = is_clskey-clsname.
+      RETURN.
+    ENDIF.
+
+    gv_cached_clsname = is_clskey-clsname.
+    CLEAR gt_existing_includes.
+
+    APPEND build_include_name( is_clskey = is_clskey
+                               iv_type   = seop_ext_class_locals_def ) TO lt_names.
+    APPEND build_include_name( is_clskey = is_clskey
+                               iv_type   = seop_ext_class_locals_imp ) TO lt_names.
+    APPEND build_include_name( is_clskey = is_clskey
+                               iv_type   = seop_ext_class_macros ) TO lt_names.
+    APPEND build_include_name( is_clskey = is_clskey
+                               iv_type   = seop_ext_class_testclasses ) TO lt_names.
+
+    SELECT DISTINCT progname FROM reposrc INTO TABLE gt_existing_includes
+      FOR ALL ENTRIES IN lt_names
+      WHERE progname = lt_names-table_line. "#EC CI_SUBRC
+    SORT gt_existing_includes.
+
+  ENDMETHOD.
+
+
+  METHOD read_include.
+
+    DATA lv_program TYPE progname.
     DATA lt_source  TYPE abaptxt255_tab.
 
     ASSERT iv_type = seop_ext_class_locals_def
@@ -140,15 +193,21 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
       OR iv_type = seop_ext_class_macros
       OR iv_type = seop_ext_class_testclasses.
 
-    ls_include-rootname = is_clskey-clsname.
-    OVERLAY ls_include-rootname WITH '=============================='.
-    ls_include-categorya = iv_type(1).
-    ls_include-codea = iv_type+1(4).
+    preload_local_includes( is_clskey ).
+
+    lv_program = build_include_name(
+      is_clskey = is_clskey
+      iv_type   = iv_type ).
+
+    READ TABLE gt_existing_includes TRANSPORTING NO FIELDS
+      WITH KEY table_line = lv_program BINARY SEARCH.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
 
 * it looks like there is an issue in function module SEO_CLASS_GET_INCLUDE_SOURCE
 * on 750 kernels, where the READ REPORT without STATE addition does not
 * return the active version, this method is a workaround for this issue
-    lv_program = ls_include.
     TRY.
         lt_source = zcl_abapgit_factory=>get_sap_report( )->read_report( lv_program ).
       CATCH zcx_abapgit_exception ##NO_HANDLER.
@@ -215,6 +274,7 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
 
 
   METHOD serialize_abap_clif_source.
+    CLEAR: gv_cached_clsname, gt_existing_includes.
     rt_source = zcl_abapgit_exit=>get_instance( )->custom_serialize_abap_clif( is_class_key ).
     IF rt_source IS NOT INITIAL.
       RETURN.
