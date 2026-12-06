@@ -1108,19 +1108,35 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
 
   METHOD serialize_includes.
 
-    DATA: lt_includes TYPE ty_sobj_name_tt.
+    DATA: lt_includes    TYPE ty_sobj_name_tt,
+          lt_tpool_progs TYPE STANDARD TABLE OF d010tinf-prog WITH DEFAULT KEY,
+          lv_skip_tpool  TYPE abap_bool.
 
     FIELD-SYMBOLS: <lv_include> LIKE LINE OF lt_includes.
 
     lt_includes = includes( ).
 
+    IF lt_includes IS NOT INITIAL.
+      SELECT prog FROM d010tinf INTO TABLE lt_tpool_progs
+        FOR ALL ENTRIES IN lt_includes
+        WHERE prog = lt_includes-table_line
+          AND r3state = 'A'
+          AND language = mv_language. "#EC CI_SUBRC
+      SORT lt_tpool_progs.
+    ENDIF.
+
     LOOP AT lt_includes ASSIGNING <lv_include>.
 
+      READ TABLE lt_tpool_progs TRANSPORTING NO FIELDS
+        WITH KEY table_line = <lv_include> BINARY SEARCH.
+      lv_skip_tpool = boolc( sy-subrc <> 0 ).
+
 * todo, filename is not correct, a include can be used in several programs
-      serialize_program( is_item    = ms_item
-                         io_files   = mo_files
-                         iv_program = <lv_include>
-                         iv_extra   = <lv_include> ).
+      serialize_program( is_item       = ms_item
+                         io_files      = mo_files
+                         iv_program    = <lv_include>
+                         iv_extra      = <lv_include>
+                         iv_skip_tpool = lv_skip_tpool ).
 
     ENDLOOP.
 
