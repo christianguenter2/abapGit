@@ -31,8 +31,17 @@ CLASS zcl_abapgit_repo_status IMPLEMENTATION.
     DATA li_exit TYPE REF TO zif_abapgit_exit.
     DATA li_instance TYPE REF TO zif_abapgit_status_calc.
     DATA lo_consistency_checks TYPE REF TO lcl_status_consistency_checks.
+    DATA lo_repo TYPE REF TO zcl_abapgit_repo.
 
     IF ii_obj_filter IS INITIAL.
+      IF ii_repo->is_offline( ) = abap_false.
+        TRY.
+            lo_repo ?= ii_repo.
+            lo_repo->set_prefetch_remote( abap_true ).
+          CATCH cx_sy_move_cast_error.
+            CLEAR lo_repo.
+        ENDTRY.
+      ENDIF.
       lt_local = ii_repo->get_files_local( ii_log ).
     ELSE.
       lt_local = ii_repo->get_files_local_filtered(
