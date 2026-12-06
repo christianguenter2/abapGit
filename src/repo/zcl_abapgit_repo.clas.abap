@@ -57,9 +57,11 @@ CLASS zcl_abapgit_repo DEFINITION
     DATA mi_listener TYPE REF TO zif_abapgit_repo_listener .
     DATA mo_apack_reader TYPE REF TO zcl_abapgit_apack_reader .
 
+    METHODS ensure_remote_fetched
+      RAISING
+        zcx_abapgit_exception .
     METHODS on_parallel_started
       FOR EVENT parallel_started OF zcl_abapgit_serialize .
-
     METHODS find_remote_dot_apack
       RETURNING
         VALUE(ro_dot) TYPE REF TO zcl_abapgit_apack_reader
@@ -136,6 +138,11 @@ CLASS zcl_abapgit_repo DEFINITION
         ct_files TYPE zif_abapgit_git_definitions=>ty_files_tt
       RAISING
         zcx_abapgit_exception .
+    METHODS is_locally_excluded
+      IMPORTING
+        !iv_full_path      TYPE string
+      RETURNING
+        VALUE(rv_excluded) TYPE abap_bool .
     METHODS remove_locally_excluded_files
       CHANGING
         !ct_rem_files TYPE zif_abapgit_git_definitions=>ty_files_tt OPTIONAL
@@ -282,19 +289,22 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD ensure_remote_fetched.
+    RETURN.
+  ENDMETHOD.
+
+
   METHOD find_remote_dot_apack.
 
-    DATA lt_remote TYPE zif_abapgit_git_definitions=>ty_files_tt.
+    FIELD-SYMBOLS: <ls_remote> LIKE LINE OF mt_remote.
 
-    FIELD-SYMBOLS: <ls_remote> LIKE LINE OF lt_remote.
+    ensure_remote_fetched( ).
 
-    lt_remote = get_files_remote( ).
-
-    READ TABLE lt_remote ASSIGNING <ls_remote>
+    READ TABLE mt_remote ASSIGNING <ls_remote>
       WITH KEY file_path
       COMPONENTS path     = zif_abapgit_definitions=>c_root_dir
                  filename = zif_abapgit_apack_definitions=>c_dot_apack_manifest.
-    IF sy-subrc = 0.
+    IF sy-subrc = 0 AND is_locally_excluded( <ls_remote>-path && <ls_remote>-filename ) = abap_false.
       ro_dot = zcl_abapgit_apack_reader=>deserialize( iv_package_name = ms_data-package
                                                       iv_xstr         = <ls_remote>-data ).
       set_dot_apack( ro_dot ).
@@ -356,38 +366,61 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD is_locally_excluded.
+
+    DATA lv_excl TYPE string.
+
+    LOOP AT ms_data-local_settings-exclude_remote_paths INTO lv_excl WHERE table_line IS NOT INITIAL.
+      IF iv_full_path CP lv_excl.
+        rv_excluded = abap_true.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
   METHOD remove_locally_excluded_files.
 
-    DATA ls_ls TYPE zif_abapgit_persistence=>ty_repo-local_settings.
+    DATA lt_excl TYPE string_table.
     DATA lv_excl TYPE string.
     DATA lv_full_path TYPE string.
+    DATA lv_index TYPE sy-tabix.
 
     FIELD-SYMBOLS <ls_rfile> LIKE LINE OF ct_rem_files.
     FIELD-SYMBOLS <ls_lfile> LIKE LINE OF ct_loc_files.
 
-    ls_ls = get_local_settings( ).
+    lt_excl = ms_data-local_settings-exclude_remote_paths.
+    DELETE lt_excl WHERE table_line IS INITIAL.
+    IF lt_excl IS INITIAL.
+      RETURN.
+    ENDIF.
 
-    LOOP AT ls_ls-exclude_remote_paths INTO lv_excl.
-      CHECK lv_excl IS NOT INITIAL.
-
-      IF ct_rem_files IS SUPPLIED.
-        LOOP AT ct_rem_files ASSIGNING <ls_rfile>.
-          lv_full_path = <ls_rfile>-path && <ls_rfile>-filename.
+    IF ct_rem_files IS SUPPLIED.
+      LOOP AT ct_rem_files ASSIGNING <ls_rfile>.
+        lv_index = sy-tabix.
+        lv_full_path = <ls_rfile>-path && <ls_rfile>-filename.
+        LOOP AT lt_excl INTO lv_excl.
           IF lv_full_path CP lv_excl.
-            DELETE ct_rem_files INDEX sy-tabix.
+            DELETE ct_rem_files INDEX lv_index.
+            EXIT.
           ENDIF.
         ENDLOOP.
+      ENDLOOP.
 
-      ELSEIF ct_loc_files IS SUPPLIED.
-        LOOP AT ct_loc_files ASSIGNING <ls_lfile>.
-          lv_full_path = <ls_lfile>-file-path && <ls_lfile>-file-filename.
+    ELSEIF ct_loc_files IS SUPPLIED.
+      LOOP AT ct_loc_files ASSIGNING <ls_lfile>.
+        lv_index = sy-tabix.
+        lv_full_path = <ls_lfile>-file-path && <ls_lfile>-file-filename.
+        LOOP AT lt_excl INTO lv_excl.
           IF lv_full_path CP lv_excl.
-            DELETE ct_loc_files INDEX sy-tabix.
+            DELETE ct_loc_files INDEX lv_index.
+            EXIT.
           ENDIF.
         ENDLOOP.
+      ENDLOOP.
 
-      ENDIF.
-    ENDLOOP.
+    ENDIF.
 
   ENDMETHOD.
 
@@ -635,19 +668,17 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
 
   METHOD zif_abapgit_repo~find_remote_dot_abapgit.
 
-    DATA lt_remote TYPE zif_abapgit_git_definitions=>ty_files_tt.
+    FIELD-SYMBOLS: <ls_remote> LIKE LINE OF mt_remote.
 
-    FIELD-SYMBOLS: <ls_remote> LIKE LINE OF lt_remote.
+    ensure_remote_fetched( ).
 
-    " Use the filtered file list so exclude_remote_paths in local settings
-    " can pin a repo-specific local .abapgit.xml against the remote root dot
-    lt_remote = get_files_remote( ).
-
-    READ TABLE lt_remote ASSIGNING <ls_remote>
+    " Check exclude_remote_paths so local settings can pin a repo-specific
+    " local .abapgit.xml against the remote root dot without filtering all files
+    READ TABLE mt_remote ASSIGNING <ls_remote>
       WITH KEY file_path
       COMPONENTS path     = zif_abapgit_definitions=>c_root_dir
                  filename = zif_abapgit_definitions=>c_dot_abapgit.
-    IF sy-subrc = 0.
+    IF sy-subrc = 0 AND is_locally_excluded( <ls_remote>-path && <ls_remote>-filename ) = abap_false.
       ro_dot = zcl_abapgit_dot_abapgit=>deserialize( <ls_remote>-data ).
       set_dot_abapgit( ro_dot ).
       COMMIT WORK AND WAIT. " to release lock

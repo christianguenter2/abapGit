@@ -33,6 +33,7 @@ CLASS zcl_abapgit_repo_online DEFINITION
         is_data TYPE zif_abapgit_persistence=>ty_repo.
 
   PROTECTED SECTION.
+    METHODS ensure_remote_fetched REDEFINITION.
     METHODS on_parallel_started REDEFINITION.
     METHODS reset_remote REDEFINITION.
   PRIVATE SECTION.
@@ -450,7 +451,7 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD zif_abapgit_repo~get_files_remote.
+  METHOD ensure_remote_fetched.
 
     DATA lx_error TYPE REF TO zcx_abapgit_exception.
 
@@ -461,6 +462,12 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
     ENDIF.
 
     fetch_remote( ).
+
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_repo~get_files_remote.
+    ensure_remote_fetched( ).
     rt_files = super->get_files_remote(
       ii_obj_filter   = ii_obj_filter
       iv_ignore_files = iv_ignore_files ).
