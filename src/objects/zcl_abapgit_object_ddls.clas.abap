@@ -440,16 +440,21 @@ CLASS zcl_abapgit_object_ddls IMPLEMENTATION.
 
   METHOD zif_abapgit_object~exists.
 
-    DATA: lv_state TYPE objstate.
+    DATA: lv_ddlname TYPE c LENGTH 40,
+          lv_found   TYPE c LENGTH 40.
+
+    IF ms_item-obj_name IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    lv_ddlname = to_upper( ms_item-obj_name ).
 
     TRY.
-        CALL METHOD mo_ddl_handler->('IF_DD_DDL_HANDLER~READ')
-          EXPORTING
-            name      = ms_item-obj_name
-          IMPORTING
-            got_state = lv_state.
-        rv_bool = boolc( NOT lv_state IS INITIAL ).
-      CATCH cx_root.
+        SELECT SINGLE ddlname FROM ('DDDDLSRC') INTO lv_found
+          WHERE ddlname = lv_ddlname
+            AND as4local IN ('A', 'N').
+        rv_bool = boolc( sy-subrc = 0 ).
+      CATCH cx_sy_dynamic_osql_semantics.
         rv_bool = abap_false.
     ENDTRY.
 
