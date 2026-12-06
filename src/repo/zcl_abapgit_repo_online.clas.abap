@@ -33,10 +33,13 @@ CLASS zcl_abapgit_repo_online DEFINITION
         is_data TYPE zif_abapgit_persistence=>ty_repo.
 
   PROTECTED SECTION.
+    METHODS on_parallel_started REDEFINITION.
+    METHODS reset_remote REDEFINITION.
   PRIVATE SECTION.
 
     DATA mt_objects TYPE zif_abapgit_definitions=>ty_objects_tt .
     DATA mv_current_commit TYPE zif_abapgit_git_definitions=>ty_sha1 .
+    DATA mx_prefetch_error TYPE REF TO zcx_abapgit_exception .
 
     METHODS handle_stage_ignore
       IMPORTING
@@ -428,7 +431,35 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD on_parallel_started.
+
+    CLEAR mx_prefetch_error.
+    TRY.
+        fetch_remote( ).
+      CATCH zcx_abapgit_exception INTO mx_prefetch_error.
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+  METHOD reset_remote.
+
+    CLEAR mx_prefetch_error.
+    super->reset_remote( ).
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_repo~get_files_remote.
+
+    DATA lx_error TYPE REF TO zcx_abapgit_exception.
+
+    IF mx_prefetch_error IS BOUND.
+      lx_error = mx_prefetch_error.
+      CLEAR mx_prefetch_error.
+      RAISE EXCEPTION lx_error.
+    ENDIF.
+
     fetch_remote( ).
     rt_files = super->get_files_remote(
       ii_obj_filter   = ii_obj_filter
