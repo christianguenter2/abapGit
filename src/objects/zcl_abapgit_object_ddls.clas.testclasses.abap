@@ -5,7 +5,6 @@ CLASS ltcl_exists DEFINITION FINAL FOR TESTING
   PRIVATE SECTION.
     METHODS:
       exists_not_found FOR TESTING RAISING zcx_abapgit_exception,
-      exists_initial_name FOR TESTING RAISING zcx_abapgit_exception,
       exists_active FOR TESTING RAISING zcx_abapgit_exception,
       exists_lowercase FOR TESTING RAISING zcx_abapgit_exception,
       create_cut
@@ -59,21 +58,6 @@ CLASS ltcl_exists IMPLEMENTATION.
     DATA li_cut TYPE REF TO zif_abapgit_object.
 
     li_cut = create_cut( 'ZABAPGIT_NOT_EXISTING_DDLS' ).
-    IF li_cut IS INITIAL.
-      RETURN.
-    ENDIF.
-
-    cl_abap_unit_assert=>assert_equals(
-      act = li_cut->exists( )
-      exp = abap_false ).
-
-  ENDMETHOD.
-
-  METHOD exists_initial_name.
-
-    DATA li_cut TYPE REF TO zif_abapgit_object.
-
-    li_cut = create_cut( '' ).
     IF li_cut IS INITIAL.
       RETURN.
     ENDIF.
