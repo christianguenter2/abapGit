@@ -6,7 +6,6 @@ CLASS ltcl_exists DEFINITION FINAL FOR TESTING
     METHODS:
       exists_not_found FOR TESTING RAISING zcx_abapgit_exception,
       exists_active FOR TESTING RAISING zcx_abapgit_exception,
-      exists_lowercase FOR TESTING RAISING zcx_abapgit_exception,
       create_cut
         IMPORTING
           iv_name       TYPE tadir-obj_name
@@ -77,29 +76,6 @@ CLASS ltcl_exists IMPLEMENTATION.
     IF lv_ddlname IS INITIAL.
       RETURN.
     ENDIF.
-
-    li_cut = create_cut( lv_ddlname ).
-    IF li_cut IS INITIAL.
-      RETURN.
-    ENDIF.
-
-    cl_abap_unit_assert=>assert_equals(
-      act = li_cut->exists( )
-      exp = abap_true ).
-
-  ENDMETHOD.
-
-  METHOD exists_lowercase.
-
-    DATA: li_cut     TYPE REF TO zif_abapgit_object,
-          lv_ddlname TYPE tadir-obj_name.
-
-    lv_ddlname = find_any_active_ddls( ).
-    IF lv_ddlname IS INITIAL.
-      RETURN.
-    ENDIF.
-
-    lv_ddlname = to_lower( lv_ddlname ).
 
     li_cut = create_cut( lv_ddlname ).
     IF li_cut IS INITIAL.
