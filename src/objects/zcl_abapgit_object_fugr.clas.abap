@@ -1041,10 +1041,14 @@ CLASS zcl_abapgit_object_fugr IMPLEMENTATION.
       APPEND ls_func_range TO lt_func_range.
     ENDLOOP.
 
+    " Two SELECTs without OR: combined with OR, MaxDB does not use the primary key and scans DOKIL
     SELECT * FROM dokil INTO TABLE lt_dokil
-      WHERE ( id = c_longtext_id_prog AND object = lv_prog_obj )
-         OR ( ( id = c_longtext_id_func OR id = c_longtext_id_func_exc )
-              AND object IN lt_func_range )
+      WHERE id = c_longtext_id_prog AND object = lv_prog_obj
+      ORDER BY PRIMARY KEY.
+
+    SELECT * FROM dokil APPENDING TABLE lt_dokil
+      WHERE id IN (c_longtext_id_func, c_longtext_id_func_exc)
+        AND object IN lt_func_range
       ORDER BY PRIMARY KEY.
 
     IF mo_i18n_params->ms_params-main_language_only = abap_true.
