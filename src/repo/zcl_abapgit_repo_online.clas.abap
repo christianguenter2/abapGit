@@ -33,6 +33,7 @@ CLASS zcl_abapgit_repo_online DEFINITION
         is_data TYPE zif_abapgit_persistence=>ty_repo.
 
   PROTECTED SECTION.
+    METHODS ensure_remote_fetched REDEFINITION.
   PRIVATE SECTION.
 
     DATA mt_objects TYPE zif_abapgit_definitions=>ty_objects_tt .
@@ -428,8 +429,13 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD zif_abapgit_repo~get_files_remote.
+  METHOD ensure_remote_fetched.
     fetch_remote( ).
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_repo~get_files_remote.
+    ensure_remote_fetched( ).
     rt_files = super->get_files_remote(
       ii_obj_filter   = ii_obj_filter
       iv_ignore_files = iv_ignore_files ).
