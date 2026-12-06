@@ -6,6 +6,7 @@ CLASS ltcl_test DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION MEDIUM FINAL
     CLASS-METHODS class_teardown.
     CLASS-METHODS create_envoirment.
     METHODS check_list_subpackages FOR TESTING RAISING zcx_abapgit_exception.
+    METHODS check_read_parent_cached FOR TESTING RAISING zcx_abapgit_exception.
 
 ENDCLASS.
 CLASS ltcl_test IMPLEMENTATION.
@@ -116,11 +117,38 @@ CLASS ltcl_test IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD check_read_parent_cached.
+    DATA lv_parent TYPE devclass.
+
+    zcl_abapgit_sap_package=>clear_cache( ).
+    zcl_abapgit_factory=>get_sap_package( 'BASIS' )->list_subpackages( ).
+
+    " Remove rows from test double to verify read_parent is served from the cache populated by list_subpackages
+    gi_environment->clear_doubles( ).
+
+    lv_parent = zcl_abapgit_factory=>get_sap_package( '/STMC/FND' )->read_parent( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lv_parent
+      exp = 'BASIS' ).
+
+    lv_parent = zcl_abapgit_factory=>get_sap_package( '$SWF_RUN_CNT' )->read_parent( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lv_parent
+      exp = '/STMC/FND' ).
+
+    " Re-populate test data for any subsequent tests
+    gi_environment->destroy( ).
+    create_envoirment( ).
+    zcl_abapgit_sap_package=>clear_cache( ).
+  ENDMETHOD.
+
   METHOD class_setup.
+    zcl_abapgit_sap_package=>clear_cache( ).
     create_envoirment( ).
   ENDMETHOD.
 
   METHOD class_teardown.
+    zcl_abapgit_sap_package=>clear_cache( ).
     IF NOT gi_environment IS INITIAL.
       gi_environment->destroy( ).
     ENDIF.
