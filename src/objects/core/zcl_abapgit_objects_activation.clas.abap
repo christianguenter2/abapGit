@@ -637,12 +637,16 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
         name TYPE ddobjname,
       END OF ty_ddic_name.
 
-    DATA: lt_types TYPE SORTED TABLE OF tadir-object WITH UNIQUE KEY table_line,
-          lv_type  TYPE tadir-object,
-          lt_names TYPE STANDARD TABLE OF ty_ddic_name WITH DEFAULT KEY,
-          ls_name  TYPE ty_ddic_name,
-          lt_hits  TYPE STANDARD TABLE OF ty_ddic_name WITH DEFAULT KEY,
-          ls_key   TYPE ty_item_key.
+    DATA: lt_types      TYPE SORTED TABLE OF tadir-object WITH UNIQUE KEY table_line,
+          lv_type       TYPE tadir-object,
+          lt_names      TYPE STANDARD TABLE OF ty_ddic_name WITH DEFAULT KEY,
+          ls_name       TYPE ty_ddic_name,
+          lt_hits       TYPE STANDARD TABLE OF ty_ddic_name WITH DEFAULT KEY,
+          lt_ddls_names TYPE ty_ddls,
+          ls_ddls_name  TYPE ty_ddl,
+          lt_ddls_hits  TYPE ty_ddls,
+          lv_fallback   TYPE abap_bool,
+          ls_key        TYPE ty_item_key.
 
     FIELD-SYMBOLS <ls_item> LIKE LINE OF it_items.
 
@@ -651,7 +655,7 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
     ENDLOOP.
 
     LOOP AT lt_types INTO lv_type.
-      CLEAR: lt_names, lt_hits.
+      CLEAR: lt_names, lt_hits, lt_ddls_names, lt_ddls_hits, lv_fallback.
 
       LOOP AT it_items ASSIGNING <ls_item> WHERE obj_type = lv_type.
         ls_name-name = <ls_item>-obj_name.
@@ -687,6 +691,40 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
           SELECT typename FROM dd40l INTO TABLE lt_hits
             FOR ALL ENTRIES IN lt_names
             WHERE typename = lt_names-name AND as4local <> 'A'. "#EC CI_SUBRC
+        WHEN 'DDLS'.
+          LOOP AT it_items ASSIGNING <ls_item> WHERE obj_type = lv_type.
+            ls_ddls_name-ddlname = <ls_item>-obj_name.
+            APPEND ls_ddls_name TO lt_ddls_names.
+          ENDLOOP.
+          IF lt_ddls_names IS NOT INITIAL.
+            TRY.
+                SELECT ddlname FROM ('DDDDLSRC') INTO TABLE lt_ddls_hits
+                  FOR ALL ENTRIES IN lt_ddls_names
+                  WHERE ddlname = lt_ddls_names-ddlname AND as4local <> 'A'. "#EC CI_SUBRC
+              CATCH cx_sy_dynamic_osql_semantics.
+                lv_fallback = abap_true.
+            ENDTRY.
+          ENDIF.
+          IF lv_fallback = abap_true.
+            LOOP AT it_items ASSIGNING <ls_item> WHERE obj_type = lv_type.
+              IF is_ddic_active( <ls_item> ) = abap_false.
+                ls_key-obj_type = <ls_item>-obj_type.
+                ls_key-obj_name = <ls_item>-obj_name.
+                INSERT ls_key INTO TABLE ct_inactive.
+              ENDIF.
+            ENDLOOP.
+          ELSEIF lt_ddls_hits IS NOT INITIAL.
+            SORT lt_ddls_hits BY ddlname.
+            LOOP AT it_items ASSIGNING <ls_item> WHERE obj_type = lv_type.
+              READ TABLE lt_ddls_hits TRANSPORTING NO FIELDS WITH KEY ddlname = <ls_item>-obj_name BINARY SEARCH.
+              IF sy-subrc = 0 AND is_ddic_active( <ls_item> ) = abap_false.
+                ls_key-obj_type = <ls_item>-obj_type.
+                ls_key-obj_name = <ls_item>-obj_name.
+                INSERT ls_key INTO TABLE ct_inactive.
+              ENDIF.
+            ENDLOOP.
+          ENDIF.
+          CONTINUE.
         WHEN OTHERS.
           LOOP AT it_items ASSIGNING <ls_item> WHERE obj_type = lv_type.
             IF is_ddic_active( <ls_item> ) = abap_false.
