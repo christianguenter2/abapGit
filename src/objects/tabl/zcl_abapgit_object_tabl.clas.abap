@@ -78,6 +78,14 @@ CLASS zcl_abapgit_object_tabl DEFINITION
         !cs_internal TYPE zif_abapgit_object_tabl=>ty_internal
       RAISING
         zcx_abapgit_exception .
+    METHODS read_tabl
+      IMPORTING
+        !iv_name     TYPE ddobjname
+      EXPORTING
+        !ev_active   TYPE abap_bool
+        !es_internal TYPE zif_abapgit_object_tabl=>ty_internal
+      RAISING
+        zcx_abapgit_exception .
 ENDCLASS.
 
 
@@ -865,10 +873,150 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD read_tabl.
+
+    CONSTANTS lc_no_log TYPE sy-tabix VALUE -2.
+
+    DATA: lv_tabname   TYPE dd02l-tabname,
+          ls_get_state TYPE dctabdget,
+          ls_got_state TYPE dctabdget,
+          lv_withtext  TYPE ddrefstruc-bool,
+          ls_dd09v     TYPE dd09v,
+          lv_acc_langu TYPE sy-langu.
+
+    FIELD-SYMBOLS <ls_dd03p> TYPE dd03p.
+
+    CLEAR: ev_active, es_internal.
+
+    lv_tabname = iv_name.
+    ls_get_state-tabd = 'A'.
+    IF mv_language IS NOT INITIAL.
+      lv_withtext = abap_true.
+    ENDIF.
+
+    CALL FUNCTION 'DD_TABD_GET'
+      EXPORTING
+        get_state      = ls_get_state
+        langu          = mv_language
+        prid           = lc_no_log
+        tabl_name      = lv_tabname
+        withtext       = lv_withtext
+        add_typeinfo   = space
+      IMPORTING
+        dd02v_wa_a     = es_internal-dd02v
+        got_state      = ls_got_state
+      TABLES
+        dd03p_tab_a    = es_internal-dd03p
+        dd05m_tab_a    = es_internal-dd05m
+        dd08v_tab_a    = es_internal-dd08v
+        dd35v_tab_a    = es_internal-dd35v
+        dd36m_tab_a    = es_internal-dd36m
+      EXCEPTIONS
+        access_failure = 1
+        OTHERS         = 2.
+    IF sy-subrc <> 0.
+      zcx_abapgit_exception=>raise( 'error from DD_TABD_GET' ).
+    ENDIF.
+
+    IF ls_got_state-tbhd <> 'A'.
+      RETURN.
+    ENDIF.
+
+    ev_active = abap_true.
+
+    " Structures and appends have no technical settings or database indexes.
+    " Also skips DDIF_TABL_GET's DB_GET_INDEXES call whose only output (dbindex)
+    " is cleared during serialization.
+    IF es_internal-dd02v-tabclass <> 'INTTAB' AND es_internal-dd02v-tabclass <> 'APPEND'.
+      CALL FUNCTION 'DD_TBIX_GET'
+        EXPORTING
+          get_state     = 'A'
+          langu         = mv_language
+          prid          = lc_no_log
+          tabl_name     = lv_tabname
+          withtext      = lv_withtext
+        TABLES
+          dd12v_tab_a   = es_internal-dd12v
+          dd17v_tab_a   = es_internal-dd17v
+        EXCEPTIONS
+          illegal_value = 1
+          OTHERS        = 2.
+      IF sy-subrc <> 0.
+        zcx_abapgit_exception=>raise( 'error from DD_TBIX_GET' ).
+      ENDIF.
+
+      CALL FUNCTION 'DD_TABT_GET'
+        EXPORTING
+          get_state     = 'A'
+          prid          = lc_no_log
+          tabl_name     = lv_tabname
+        IMPORTING
+          dd09l_wa_a    = ls_dd09v
+        EXCEPTIONS
+          illegal_value = 1
+          op_failure    = 2
+          OTHERS        = 3.
+      IF sy-subrc <> 0.
+        zcx_abapgit_exception=>raise( 'error from DD_TABT_GET' ).
+      ENDIF.
+      MOVE-CORRESPONDING ls_dd09v TO es_internal-dd09l.
+    ENDIF.
+
+    " Normalize fields (matching DDIF_TABL_GET Normalize_fields) and drop nested /
+    " expanded .INCLUDE fields before DD_INT_DD03P_ACCUMULATE so we do not look up
+    " data elements, domains, or texts for fields that clear_dd03p_fields discards.
+    LOOP AT es_internal-dd03p ASSIGNING <ls_dd03p>.
+      IF <ls_dd03p>-precfield IS NOT INITIAL
+          AND <ls_dd03p>-fieldname <> '.INCLUDE'
+          AND <ls_dd03p>-fieldname(7) <> '.INCLU-'.
+        CLEAR <ls_dd03p>-precfield.
+      ENDIF.
+      IF <ls_dd03p>-checktable = '*'.
+        CLEAR <ls_dd03p>-checktable.
+      ENDIF.
+      IF <ls_dd03p>-adminfield IS INITIAL.
+        <ls_dd03p>-adminfield = '0'.
+      ENDIF.
+    ENDLOOP.
+
+    DELETE es_internal-dd03p WHERE depth <> '00' OR adminfield <> '0'.
+
+    IF es_internal-dd03p IS NOT INITIAL.
+      SORT es_internal-dd03p BY position.
+
+      " Texts from DD_INT_DD03P_ACCUMULATE are cleared for all fields with rollname;
+      " only .INCLUDE/.APPEND/.INCLU- lines keep their accumulated DDTEXT.
+      LOOP AT es_internal-dd03p ASSIGNING <ls_dd03p>.
+        IF <ls_dd03p>-fieldname = '.INCLUDE'
+            OR <ls_dd03p>-fieldname = '.APPEND'
+            OR <ls_dd03p>-fieldname(7) = '.INCLU-'.
+          lv_acc_langu = mv_language.
+          EXIT.
+        ENDIF.
+      ENDLOOP.
+
+      CALL FUNCTION 'DD_INT_DD03P_ACCUMULATE'
+        EXPORTING
+          langu      = lv_acc_langu
+          all_fields = abap_true
+          prid       = lc_no_log
+        TABLES
+          dd03p_tab  = es_internal-dd03p
+        EXCEPTIONS
+          op_failure = 1
+          OTHERS     = 2.
+      IF sy-subrc <> 0.
+        zcx_abapgit_exception=>raise( 'error from DD_INT_DD03P_ACCUMULATE' ).
+      ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_object~serialize.
 
     DATA: lv_name     TYPE ddobjname,
-          lv_state    TYPE ddgotstate,
+          lv_active   TYPE abap_bool,
           ls_internal TYPE zif_abapgit_object_tabl=>ty_internal,
           lv_index    LIKE sy-index.
 
@@ -883,31 +1031,15 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
 
     lv_name = ms_item-obj_name.
 
-    CALL FUNCTION 'DDIF_TABL_GET'
+    read_tabl(
       EXPORTING
-        name          = lv_name
-        langu         = mv_language
+        iv_name     = lv_name
       IMPORTING
-        gotstate      = lv_state
-        dd02v_wa      = ls_internal-dd02v
-        dd09l_wa      = ls_internal-dd09l
-      TABLES
-        dd03p_tab     = ls_internal-dd03p
-        dd05m_tab     = ls_internal-dd05m
-        dd08v_tab     = ls_internal-dd08v
-        dd12v_tab     = ls_internal-dd12v
-        dd17v_tab     = ls_internal-dd17v
-        dd35v_tab     = ls_internal-dd35v
-        dd36m_tab     = ls_internal-dd36m
-      EXCEPTIONS
-        illegal_input = 1
-        OTHERS        = 2.
-    IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise( 'error from DDIF_TABL_GET' ).
-    ENDIF.
+        ev_active   = lv_active
+        es_internal = ls_internal ).
 
     " Check if any active version was returned
-    IF lv_state <> 'A'.
+    IF lv_active = abap_false.
       RETURN.
     ENDIF.
 
