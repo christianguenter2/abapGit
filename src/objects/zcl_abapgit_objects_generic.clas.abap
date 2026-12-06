@@ -112,6 +112,25 @@ CLASS zcl_abapgit_objects_generic DEFINITION
         zcx_abapgit_exception .
   PRIVATE SECTION.
 
+    TYPES:
+      ty_object_tables  TYPE STANDARD TABLE OF objsl WITH DEFAULT KEY,
+      ty_object_methods TYPE STANDARD TABLE OF objm WITH DEFAULT KEY,
+      BEGIN OF ty_object_meta,
+        obj_type TYPE tadir-object,
+        header   TYPE objh,
+        tables   TYPE ty_object_tables,
+        methods  TYPE ty_object_methods,
+      END OF ty_object_meta,
+      ty_object_meta_tt TYPE HASHED TABLE OF ty_object_meta WITH UNIQUE KEY obj_type,
+      BEGIN OF ty_key_fields_cache,
+        tabname TYPE objsl-tobj_name,
+        keys    TYPE ddfields,
+      END OF ty_key_fields_cache,
+      ty_key_fields_cache_tt TYPE HASHED TABLE OF ty_key_fields_cache WITH UNIQUE KEY tabname.
+
+    CLASS-DATA gt_object_meta TYPE ty_object_meta_tt.
+    CLASS-DATA gt_key_fields TYPE ty_key_fields_cache_tt.
+
     DATA mo_field_rules TYPE REF TO zif_abapgit_field_rules .
 
     METHODS apply_clear_logic
@@ -224,34 +243,49 @@ CLASS zcl_abapgit_objects_generic IMPLEMENTATION.
 
     CONSTANTS lc_logical_transport_object TYPE c LENGTH 1 VALUE 'L'.
 
+    DATA ls_meta TYPE ty_object_meta.
+    FIELD-SYMBOLS <ls_meta> TYPE ty_object_meta.
 
-    SELECT SINGLE * FROM objh INTO ms_object_header
-      WHERE objectname = is_item-obj_type
-      AND objecttype = lc_logical_transport_object.
-    IF sy-subrc <> 0.
-      RAISE EXCEPTION TYPE zcx_abapgit_type_not_supported EXPORTING obj_type = is_item-obj_type.
+    READ TABLE gt_object_meta ASSIGNING <ls_meta> WITH TABLE KEY obj_type = is_item-obj_type.
+    IF sy-subrc = 0.
+      ms_object_header = <ls_meta>-header.
+      mt_object_table  = <ls_meta>-tables.
+      mt_object_method = <ls_meta>-methods.
+    ELSE.
+      SELECT SINGLE * FROM objh INTO ms_object_header
+        WHERE objectname = is_item-obj_type
+        AND objecttype = lc_logical_transport_object.
+      IF sy-subrc <> 0.
+        RAISE EXCEPTION TYPE zcx_abapgit_type_not_supported EXPORTING obj_type = is_item-obj_type.
+      ENDIF.
+
+      " object tables
+      SELECT * FROM objsl INTO CORRESPONDING FIELDS OF TABLE mt_object_table
+        WHERE objectname = is_item-obj_type
+        AND objecttype = lc_logical_transport_object
+        AND tobject = 'TABU'
+        ORDER BY PRIMARY KEY.
+      IF mt_object_table IS INITIAL.
+        zcx_abapgit_exception=>raise( |Obviously corrupted object-type { is_item-obj_type }: No tables defined| ).
+      ENDIF.
+
+      " remove duplicate table/table-key entries
+      " same table with different keys is ok
+      SORT mt_object_table BY tobj_name tobjkey.
+      DELETE ADJACENT DUPLICATES FROM mt_object_table COMPARING tobj_name tobjkey.
+
+      " object methods
+      SELECT * FROM objm INTO TABLE mt_object_method
+        WHERE objectname = is_item-obj_type
+        AND objecttype = lc_logical_transport_object
+        ORDER BY PRIMARY KEY.
+
+      ls_meta-obj_type = is_item-obj_type.
+      ls_meta-header   = ms_object_header.
+      ls_meta-tables   = mt_object_table.
+      ls_meta-methods  = mt_object_method.
+      INSERT ls_meta INTO TABLE gt_object_meta.
     ENDIF.
-
-    " object tables
-    SELECT * FROM objsl INTO CORRESPONDING FIELDS OF TABLE mt_object_table
-      WHERE objectname = is_item-obj_type
-      AND objecttype = lc_logical_transport_object
-      AND tobject = 'TABU'
-      ORDER BY PRIMARY KEY.
-    IF mt_object_table IS INITIAL.
-      zcx_abapgit_exception=>raise( |Obviously corrupted object-type { is_item-obj_type }: No tables defined| ).
-    ENDIF.
-
-    " remove duplicate table/table-key entries
-    " same table with different keys is ok
-    SORT mt_object_table BY tobj_name tobjkey.
-    DELETE ADJACENT DUPLICATES FROM mt_object_table COMPARING tobj_name tobjkey.
-
-    " object methods
-    SELECT * FROM objm INTO TABLE mt_object_method
-      WHERE objectname = is_item-obj_type
-      AND objecttype = lc_logical_transport_object
-      ORDER BY PRIMARY KEY.
 
     ms_item = is_item.
     mv_language = iv_language.
@@ -437,8 +471,16 @@ CLASS zcl_abapgit_objects_generic IMPLEMENTATION.
 
   METHOD get_key_fields.
 
-    DATA: lv_table TYPE ddobjname.
+    DATA: lv_table TYPE ddobjname,
+          ls_cache TYPE ty_key_fields_cache.
 
+    FIELD-SYMBOLS <ls_cache> TYPE ty_key_fields_cache.
+
+    READ TABLE gt_key_fields ASSIGNING <ls_cache> WITH TABLE KEY tabname = iv_table.
+    IF sy-subrc = 0.
+      rt_keys = <ls_cache>-keys.
+      RETURN.
+    ENDIF.
 
     lv_table = iv_table.
 
@@ -455,6 +497,10 @@ CLASS zcl_abapgit_objects_generic IMPLEMENTATION.
     ENDIF.
 
     DELETE rt_keys WHERE keyflag = abap_false.
+
+    ls_cache-tabname = iv_table.
+    ls_cache-keys    = rt_keys.
+    INSERT ls_cache INTO TABLE gt_key_fields.
 
   ENDMETHOD.
 
