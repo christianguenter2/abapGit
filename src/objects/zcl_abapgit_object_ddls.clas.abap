@@ -443,10 +443,6 @@ CLASS zcl_abapgit_object_ddls IMPLEMENTATION.
     DATA: lv_ddlname TYPE c LENGTH 40,
           lv_found   TYPE c LENGTH 40.
 
-    IF ms_item-obj_name IS INITIAL.
-      RETURN.
-    ENDIF.
-
     lv_ddlname = to_upper( ms_item-obj_name ).
 
     TRY.
