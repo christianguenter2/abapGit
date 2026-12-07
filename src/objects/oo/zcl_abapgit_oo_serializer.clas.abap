@@ -134,6 +134,8 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
     DATA ls_include TYPE progstruc.
     DATA lv_program TYPE syrepid.
     DATA lt_source  TYPE abaptxt255_tab.
+    DATA lv_hit     TYPE abap_bool.
+    DATA lv_exists  TYPE abap_bool.
 
     ASSERT iv_type = seop_ext_class_locals_def
       OR iv_type = seop_ext_class_locals_imp
@@ -149,6 +151,18 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
 * on 750 kernels, where the READ REPORT without STATE addition does not
 * return the active version, this method is a workaround for this issue
     lv_program = ls_include.
+
+    zcl_abapgit_oo_base=>get_preloaded_local_include(
+      EXPORTING
+        iv_clsname = is_clskey-clsname
+        iv_program = lv_program
+      IMPORTING
+        ev_hit     = lv_hit
+        ev_exists  = lv_exists ).
+    IF lv_hit = abap_true AND lv_exists = abap_false.
+      RETURN.
+    ENDIF.
+
     TRY.
         lt_source = zcl_abapgit_factory=>get_sap_report( )->read_report( lv_program ).
       CATCH zcx_abapgit_exception ##NO_HANDLER.
@@ -315,20 +329,12 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
 
   METHOD serialize_testclasses.
 
-    DATA ls_vseoclass TYPE vseoclass.
+    DATA lv_with_unit_tests TYPE seoclassdf-with_unit_tests.
 
-    CALL FUNCTION 'SEO_CLIF_GET'
-      EXPORTING
-        cifkey       = is_clskey
-        version      = seoc_version_active
-      IMPORTING
-        class        = ls_vseoclass
-      EXCEPTIONS
-        not_existing = 1
-        deleted      = 2
-        model_only   = 3
-        OTHERS       = 4.
-    IF sy-subrc <> 0 OR ls_vseoclass-with_unit_tests = abap_false.
+    SELECT SINGLE with_unit_tests FROM seoclassdf INTO lv_with_unit_tests
+      WHERE clsname = is_clskey-clsname
+        AND version = seoc_version_active.
+    IF sy-subrc <> 0 OR lv_with_unit_tests = abap_false.
       mv_skip_testclass = abap_true.
       RETURN.
     ENDIF.
