@@ -519,6 +519,7 @@ CLASS ltcl_pack IMPLEMENTATION.
           lv_buf     TYPE xstring,
           lv_out     TYPE xstring,
           lv_head    TYPE zif_abapgit_git_definitions=>ty_adler32,
+          lv_offset  TYPE i,
           lv_ok      TYPE abap_bool.
 
     lv_base = zcl_abapgit_convert=>string_to_xstring_utf8( 'hello' ).
@@ -533,12 +534,13 @@ CLASS ltcl_pack IMPLEMENTATION.
       INTO lv_buf IN BYTE MODE.
     zcl_abapgit_git_pack=>decompress_by_header(
       EXPORTING
+        iv_data         = lv_buf
         iv_expected     = xstrlen( lv_base )
         iv_last         = abap_false
       IMPORTING
         ev_ok           = lv_ok
       CHANGING
-        cv_data         = lv_buf
+        cv_offset       = lv_offset
         cv_decompressed = lv_out ).
     cl_abap_unit_assert=>assert_equals(
       exp = abap_true
@@ -546,7 +548,7 @@ CLASS ltcl_pack IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       exp = lv_base
       act = lv_out ).
-    lv_head = lv_buf(4).
+    lv_head = lv_buf+lv_offset(4).
     cl_abap_unit_assert=>assert_equals(
       exp = lv_adler32
       act = lv_head ).
@@ -1338,15 +1340,15 @@ CLASS ltcl_get_length IMPLEMENTATION.
   METHOD test.
 
     DATA lv_length TYPE i.
-    DATA lv_data TYPE xstring.
-
-    lv_data = iv_data.
+    DATA lv_offset TYPE i.
 
     zcl_abapgit_git_pack=>get_length(
+      EXPORTING
+        iv_data   = iv_data
       IMPORTING
         ev_length = lv_length
       CHANGING
-        cv_data   = lv_data ).
+        cv_offset = lv_offset ).
 
     cl_abap_unit_assert=>assert_equals(
       act = lv_length
@@ -1357,15 +1359,15 @@ CLASS ltcl_get_length IMPLEMENTATION.
   METHOD test_data_advances.
 
     DATA lv_length TYPE i.
-    DATA lv_data TYPE xstring.
-
-    lv_data = iv_data.
+    DATA lv_offset TYPE i.
 
     zcl_abapgit_git_pack=>get_length(
+      EXPORTING
+        iv_data   = iv_data
       IMPORTING
         ev_length = lv_length
       CHANGING
-        cv_data   = lv_data ).
+        cv_offset = lv_offset ).
 
     cl_abap_unit_assert=>assert_equals(
       act = lv_length
@@ -1373,7 +1375,7 @@ CLASS ltcl_get_length IMPLEMENTATION.
       msg = |Length mismatch| ).
 
     cl_abap_unit_assert=>assert_equals(
-      act = xstrlen( lv_data )
+      act = xstrlen( iv_data ) - lv_offset
       exp = iv_expected_data_len
       msg = |Data pointer did not advance correctly| ).
 

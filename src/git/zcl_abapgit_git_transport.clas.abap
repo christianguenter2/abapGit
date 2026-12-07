@@ -265,34 +265,48 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
     CONSTANTS: lc_band1 TYPE x VALUE '01'.
 
     DATA: lv_len      TYPE i,
-          lv_contents TYPE xstring,
-          lv_pack     TYPE xstring.
+          lv_total    TYPE i,
+          lv_offset   TYPE i,
+          lv_body_off TYPE i,
+          lv_body_len TYPE i,
+          lv_hdr      TYPE xstring,
+          lv_chunk    TYPE xstring,
+          lt_chunks   TYPE STANDARD TABLE OF xstring WITH DEFAULT KEY.
 
 
-    WHILE xstrlen( cv_data ) >= 4.
-      lv_len = zcl_abapgit_git_utils=>length_utf8_hex( cv_data ).
+    lv_total = xstrlen( cv_data ).
+    WHILE lv_total - lv_offset >= 4.
+      lv_hdr = cv_data+lv_offset(4).
+      lv_len = zcl_abapgit_git_utils=>length_utf8_hex( lv_hdr ).
 
-      IF lv_len > xstrlen( cv_data ).
+      IF lv_len > lv_total - lv_offset.
         zcx_abapgit_exception=>raise( 'parse, string length too large' ).
       ENDIF.
 
-      lv_contents = cv_data(lv_len).
       IF lv_len = 0.
-        cv_data = cv_data+4.
+        lv_offset = lv_offset + 4.
         CONTINUE.
-      ELSE.
-        cv_data = cv_data+lv_len.
       ENDIF.
 
-      lv_contents = lv_contents+4.
-
-      IF xstrlen( lv_contents ) > 1 AND lv_contents(1) = lc_band1.
-        CONCATENATE lv_pack lv_contents+1 INTO lv_pack IN BYTE MODE.
+      IF lv_len > 5.
+        lv_body_off = lv_offset + 4.
+        IF cv_data+lv_body_off(1) = lc_band1.
+          lv_body_off = lv_body_off + 1.
+          lv_body_len = lv_len - 5.
+          lv_chunk = cv_data+lv_body_off(lv_body_len).
+          APPEND lv_chunk TO lt_chunks.
+        ENDIF.
       ENDIF.
+
+      lv_offset = lv_offset + lv_len.
 
     ENDWHILE.
 
-    ev_pack = lv_pack.
+    IF lv_offset > 0.
+      cv_data = cv_data+lv_offset.
+    ENDIF.
+
+    CONCATENATE LINES OF lt_chunks INTO ev_pack IN BYTE MODE.
 
   ENDMETHOD.
 
