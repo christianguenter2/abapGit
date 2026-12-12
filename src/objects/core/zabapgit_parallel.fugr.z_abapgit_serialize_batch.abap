@@ -14,6 +14,7 @@ FUNCTION z_abapgit_serialize_batch.
   " Serializes several objects in one task, see ZCL_ABAPGIT_SERIALIZE
 
   DATA: lt_objects     TYPE zcl_abapgit_serialize=>ty_parallel_objects,
+        lt_tadir       TYPE zif_abapgit_definitions=>ty_tadir_tt,
         lt_results     TYPE zcl_abapgit_serialize=>ty_parallel_results,
         ls_result      LIKE LINE OF lt_results,
         lx_error       TYPE REF TO zcx_abapgit_exception,
@@ -34,14 +35,19 @@ FUNCTION z_abapgit_serialize_batch.
   ls_i18n_params-use_lxe               = iv_use_lxe.
   ls_i18n_params-translation_languages = it_translation_langs.
 
-  LOOP AT lt_objects ASSIGNING <ls_object> WHERE active_checked = abap_true.
-    ls_key-obj_type = <ls_object>-tadir-object.
-    ls_key-obj_name = <ls_object>-tadir-obj_name.
-    INSERT ls_key INTO TABLE lt_checked.
-    IF <ls_object>-inactive = abap_true.
-      INSERT ls_key INTO TABLE lt_inactive.
+  LOOP AT lt_objects ASSIGNING <ls_object>.
+    APPEND <ls_object>-tadir TO lt_tadir.
+    IF <ls_object>-active_checked = abap_true.
+      ls_key-obj_type = <ls_object>-tadir-object.
+      ls_key-obj_name = <ls_object>-tadir-obj_name.
+      INSERT ls_key INTO TABLE lt_checked.
+      IF <ls_object>-inactive = abap_true.
+        INSERT ls_key INTO TABLE lt_inactive.
+      ENDIF.
     ENDIF.
   ENDLOOP.
+
+  zcl_abapgit_longtexts=>preload( lt_tadir ).
 
   IF lt_checked IS NOT INITIAL.
     zcl_abapgit_objects_activation=>set_inactive_cache(
@@ -77,9 +83,11 @@ FUNCTION z_abapgit_serialize_batch.
         APPEND ls_result TO lt_results.
       ENDLOOP.
     CLEANUP.
+      zcl_abapgit_longtexts=>clear_preload( ).
       zcl_abapgit_objects_activation=>clear_inactive_cache( ).
   ENDTRY.
 
+  zcl_abapgit_longtexts=>clear_preload( ).
   zcl_abapgit_objects_activation=>clear_inactive_cache( ).
 
   EXPORT data = lt_results TO DATA BUFFER ev_result.
