@@ -117,10 +117,12 @@ CLASS zcl_abapgit_git_pack DEFINITION
       RAISING
         zcx_abapgit_exception .
     CLASS-METHODS get_length
+      IMPORTING
+        !iv_data   TYPE xstring
       EXPORTING
         !ev_length TYPE i
       CHANGING
-        !cv_data   TYPE xstring .
+        !cv_offset TYPE i .
     CLASS-METHODS type_and_length
       IMPORTING
         !iv_type          TYPE zif_abapgit_git_definitions=>ty_type
@@ -137,36 +139,41 @@ CLASS zcl_abapgit_git_pack DEFINITION
         zcx_abapgit_exception .
     CLASS-METHODS decompress_object
       IMPORTING
+        !iv_data         TYPE xstring
         !iv_expected     TYPE i
         !iv_last         TYPE abap_bool DEFAULT abap_false
       CHANGING
-        !cv_data         TYPE xstring
+        !cv_offset       TYPE i
         !cv_decompressed TYPE xstring
       RAISING
         zcx_abapgit_exception .
     CLASS-METHODS decompress_by_header
       IMPORTING
+        !iv_data         TYPE xstring
         !iv_expected     TYPE i
         !iv_last         TYPE abap_bool
       EXPORTING
         !ev_ok           TYPE abap_bool
       CHANGING
-        !cv_data         TYPE xstring
+        !cv_offset       TYPE i
         !cv_decompressed TYPE xstring .
     CLASS-METHODS try_header_at
       IMPORTING
+        !iv_data         TYPE xstring
+        !iv_offset       TYPE i
         !iv_zpos         TYPE i
         !iv_expected     TYPE i
       EXPORTING
         !ev_ok           TYPE abap_bool
+        !ev_length       TYPE i
       CHANGING
-        !cv_data         TYPE xstring
         !cv_decompressed TYPE xstring
         !cv_lower        TYPE i
         !cv_upper        TYPE i .
     CLASS-METHODS try_stream_end
       IMPORTING
         !iv_data         TYPE xstring
+        !iv_offset       TYPE i DEFAULT 0
         !iv_length       TYPE i
         !iv_expected     TYPE i
         !iv_lower        TYPE i DEFAULT 1
@@ -177,12 +184,14 @@ CLASS zcl_abapgit_git_pack DEFINITION
     CLASS-METHODS find_zlib_end
       IMPORTING
         !iv_data         TYPE xstring
+        !iv_offset       TYPE i DEFAULT 0
         !iv_decompressed TYPE xstring
       RETURNING
         VALUE(rv_end)    TYPE i .
     CLASS-METHODS inflates_to
       IMPORTING
         !iv_data         TYPE xstring
+        !iv_offset       TYPE i DEFAULT 0
         !iv_length       TYPE i
         !iv_tail         TYPE xsequence
         !iv_decompressed TYPE xstring
@@ -191,6 +200,7 @@ CLASS zcl_abapgit_git_pack DEFINITION
     CLASS-METHODS stream_ended_by
       IMPORTING
         !iv_data         TYPE xstring
+        !iv_offset       TYPE i DEFAULT 0
         !iv_length       TYPE i
         !iv_decompressed TYPE xstring
       RETURNING
@@ -204,80 +214,86 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 
   METHOD decode.
 
-    DATA: lv_x              TYPE x,
-          lv_data           TYPE xstring,
-          lv_type           TYPE c LENGTH 6,
-          lv_zlib           TYPE x LENGTH 2,
-          lv_objects        TYPE i,
-          lv_len            TYPE i,
-          lv_sha1           TYPE zif_abapgit_git_definitions=>ty_sha1,
-          lv_ref_delta      TYPE zif_abapgit_git_definitions=>ty_sha1,
-          lv_decompressed   TYPE xstring,
-          lv_xstring        TYPE xstring,
-          lv_expected       TYPE i,
-          ls_object         LIKE LINE OF rt_objects,
-          lv_uindex         TYPE sy-index.
+    DATA: lv_x            TYPE x,
+          lv_offset       TYPE i,
+          lv_data_len     TYPE i,
+          lv_type         TYPE c LENGTH 6,
+          lv_zlib         TYPE x LENGTH 2,
+          lv_objects      TYPE i,
+          lv_len          TYPE i,
+          lv_sha1         TYPE zif_abapgit_git_definitions=>ty_sha1,
+          lv_ref_delta    TYPE zif_abapgit_git_definitions=>ty_sha1,
+          lv_decompressed TYPE xstring,
+          lv_xstring      TYPE xstring,
+          lv_trailer      TYPE xstring,
+          lv_expected     TYPE i,
+          ls_object       LIKE LINE OF rt_objects,
+          lv_uindex       TYPE sy-index.
 
 
-    lv_data = iv_data.
+    lv_data_len = xstrlen( iv_data ).
 
 * header
-    IF xstrlen( lv_data ) < 4.
+    IF lv_data_len < 4.
       zcx_abapgit_exception=>raise( |Unexpected pack header, short reply| ).
     ENDIF.
 
-    IF lv_data(4) <> c_pack_start.
-      zcx_abapgit_exception=>raise( |Unexpected pack header, { lv_data(4) }| ).
+    IF iv_data(4) <> c_pack_start.
+      zcx_abapgit_exception=>raise( |Unexpected pack header, { iv_data(4) }| ).
     ENDIF.
-    lv_data = lv_data+4.
 
 * version
-    IF lv_data(4) <> c_version.
-      zcx_abapgit_exception=>raise( |Version not supported, { lv_data(4) }| ).
+    IF iv_data+4(4) <> c_version.
+      zcx_abapgit_exception=>raise( |Version not supported, { iv_data+4(4) }| ).
     ENDIF.
-    lv_data = lv_data+4.
 
 * number of objects
-    lv_xstring = lv_data(4).
+    lv_xstring = iv_data+8(4).
     lv_objects = zcl_abapgit_convert=>xstring_to_int( lv_xstring ).
-    lv_data = lv_data+4.
+    lv_offset = 12.
 
 
     DO lv_objects TIMES.
 
       lv_uindex = sy-index.
 
-      lv_x = lv_data(1).
+      lv_x = iv_data+lv_offset(1).
       lv_type = get_type( lv_x ).
 
-      get_length( IMPORTING ev_length = lv_expected
-                  CHANGING cv_data = lv_data ).
+      get_length(
+        EXPORTING
+          iv_data   = iv_data
+        IMPORTING
+          ev_length = lv_expected
+        CHANGING
+          cv_offset = lv_offset ).
 
       IF lv_type = zif_abapgit_git_definitions=>c_type-ref_d.
-        lv_ref_delta = lv_data(20).
-        lv_data = lv_data+20.
+        lv_ref_delta = iv_data+lv_offset(20).
+        lv_offset = lv_offset + 20.
       ENDIF.
 
 * strip header, '789C', CMF + FLG
-      lv_zlib = lv_data(2).
+      lv_zlib = iv_data+lv_offset(2).
       IF lv_zlib <> c_zlib AND lv_zlib <> c_zlib_hmm.
         zcx_abapgit_exception=>raise( |Unexpected zlib header| ).
       ENDIF.
-      lv_data = lv_data+2.
+      lv_offset = lv_offset + 2.
 
 *******************************
 
       decompress_object(
         EXPORTING
+          iv_data         = iv_data
           iv_expected     = lv_expected
           iv_last         = boolc( lv_uindex = lv_objects )
         CHANGING
-          cv_data         = lv_data
+          cv_offset       = lv_offset
           cv_decompressed = lv_decompressed ).
 
       CLEAR ls_object.
-      ls_object-adler32 = lv_data(4).
-      lv_data = lv_data+4. " skip adler checksum
+      ls_object-adler32 = iv_data+lv_offset(4).
+      lv_offset = lv_offset + 4. " skip adler checksum
 
       IF lv_type = zif_abapgit_git_definitions=>c_type-ref_d.
         ls_object-sha1 = lv_ref_delta.
@@ -294,10 +310,11 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     ENDDO.
 
 * check SHA1 at end of pack
-    lv_len = xstrlen( iv_data ) - 20.
+    lv_len = lv_data_len - 20.
     lv_xstring = iv_data(lv_len).
     lv_sha1 = zcl_abapgit_hash=>sha1_raw( lv_xstring ).
-    IF to_upper( lv_sha1 ) <> lv_data.
+    lv_trailer = iv_data+lv_offset.
+    IF to_upper( lv_sha1 ) <> lv_trailer.
       zcx_abapgit_exception=>raise( |SHA1 at end of pack doesn't match| ).
     ENDIF.
 
@@ -490,25 +507,32 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 * Adler-32 checksum in ABAP when the server's zlib differs from the kernel's. If no
 * candidate fits, decompress_object takes the slower paths below.
 
-    DATA: lv_len    TYPE i,
-          lv_lower  TYPE i,
-          lv_upper  TYPE i,
-          lv_search TYPE i,
-          lv_zpos   TYPE i,
-          lv_span   TYPE i,
-          lv_exact  TYPE abap_bool,
-          lv_raw    TYPE xstring.
+    DATA: lv_total      TYPE i,
+          lv_rem        TYPE i,
+          lv_lower      TYPE i,
+          lv_upper      TYPE i,
+          lv_search     TYPE i,
+          lv_end_limit  TYPE i,
+          lv_max_search TYPE i,
+          lv_zpos       TYPE i,
+          lv_zpos_rel   TYPE i,
+          lv_span       TYPE i,
+          lv_length     TYPE i,
+          lv_exact      TYPE abap_bool,
+          lv_raw        TYPE xstring.
 
     ev_ok = abap_false.
-    lv_len = xstrlen( cv_data ).
-    lv_upper = lv_len - 24.
+    lv_total = xstrlen( iv_data ).
+    lv_rem = lv_total - cv_offset.
+    lv_upper = lv_rem - 24.
 
     IF iv_last = abap_true.
       " Last object: <deflate stream><4-byte Adler-32><20-byte pack SHA-1>
       IF lv_upper >= 2.
         try_stream_end(
           EXPORTING
-            iv_data         = cv_data
+            iv_data         = iv_data
+            iv_offset       = cv_offset
             iv_length       = lv_upper
             iv_expected     = iv_expected
           IMPORTING
@@ -516,7 +540,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
             ev_exact        = lv_exact ).
         IF lv_exact = abap_true.
           cv_decompressed = lv_raw.
-          cv_data = cv_data+lv_upper.
+          cv_offset = cv_offset + lv_upper.
           ev_ok = abap_true.
         ENDIF.
       ENDIF.
@@ -530,43 +554,50 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       lv_lower = 1.
     ENDIF.
     " Earliest next zlib header is (lv_lower + 1) + 4 (Adler-32) + 1 (1-byte header).
-    lv_search = lv_lower + 6.
+    lv_search = cv_offset + lv_lower + 6.
+    lv_end_limit = lv_total - 20.
 
     " A REF_DELTA can place its zlib header up to 4 + 10 + 20 = 34 bytes past the stream end.
-    WHILE lv_search < lv_len - 20 AND lv_search <= lv_upper + 34.
+    lv_max_search = cv_offset + lv_upper + 34.
+    WHILE lv_search < lv_end_limit AND lv_search <= lv_max_search.
       " Search for the common 789C first; only scan for 7801 before that hit.
       lv_zpos = -1.
-      FIND FIRST OCCURRENCE OF c_zlib IN SECTION OFFSET lv_search OF cv_data
+      FIND FIRST OCCURRENCE OF c_zlib IN SECTION OFFSET lv_search OF iv_data
         IN BYTE MODE MATCH OFFSET lv_zpos.
       IF sy-subrc = 0.
         lv_span = lv_zpos - lv_search.
         IF lv_span >= 2.
-          FIND FIRST OCCURRENCE OF c_zlib_hmm IN SECTION OFFSET lv_search LENGTH lv_span OF cv_data
+          FIND FIRST OCCURRENCE OF c_zlib_hmm IN SECTION OFFSET lv_search LENGTH lv_span OF iv_data
             IN BYTE MODE MATCH OFFSET lv_zpos.
         ENDIF.
       ELSE.
-        FIND FIRST OCCURRENCE OF c_zlib_hmm IN SECTION OFFSET lv_search OF cv_data
+        FIND FIRST OCCURRENCE OF c_zlib_hmm IN SECTION OFFSET lv_search OF iv_data
           IN BYTE MODE MATCH OFFSET lv_zpos.
       ENDIF.
       IF lv_zpos < 0.
         RETURN.
       ENDIF.
 
+      lv_zpos_rel = lv_zpos - cv_offset.
       try_header_at(
         EXPORTING
-          iv_zpos         = lv_zpos
+          iv_data         = iv_data
+          iv_offset       = cv_offset
+          iv_zpos         = lv_zpos_rel
           iv_expected     = iv_expected
         IMPORTING
           ev_ok           = ev_ok
+          ev_length       = lv_length
         CHANGING
-          cv_data         = cv_data
           cv_decompressed = cv_decompressed
           cv_lower        = lv_lower
           cv_upper        = lv_upper ).
       IF ev_ok = abap_true.
+        cv_offset = cv_offset + lv_length.
         RETURN.
       ENDIF.
 
+      lv_max_search = cv_offset + lv_upper + 34.
       lv_search = lv_zpos + 1.
     ENDWHILE.
 
@@ -574,9 +605,9 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 
   METHOD try_header_at.
 
-* Derive candidate stream ends preceding a zlib header at iv_zpos and test them in
-* ascending order: first REF_DELTA (20-byte base SHA-1 before iv_zpos, type 112), then
-* non-REF_DELTA (varint directly before iv_zpos, type 16..64).
+* Derive candidate stream ends preceding a zlib header at iv_zpos (relative to iv_offset) and
+* test them in ascending order: first REF_DELTA (20-byte base SHA-1 before iv_zpos, type 112),
+* then non-REF_DELTA (varint directly before iv_zpos, type 16..64).
 
     CONSTANTS: lc_msb       TYPE x LENGTH 1 VALUE '80',
                lc_type_mask TYPE x LENGTH 1 VALUE '70',
@@ -586,6 +617,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
           lv_end_pos TYPE i,
           lv_pos     TYPE i,
           lv_prev    TYPE i,
+          lv_abs     TYPE i,
           lv_cand    TYPE i,
           lv_byte    TYPE x LENGTH 1,
           lv_type    TYPE x LENGTH 1,
@@ -594,6 +626,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
           lv_raw     TYPE xstring.
 
     ev_ok = abap_false.
+    CLEAR ev_length.
 
     DO 2 TIMES.
       lv_ref = boolc( sy-index = 1 ).
@@ -605,7 +638,8 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       IF lv_end_pos <= cv_lower + 4.
         CONTINUE.
       ENDIF.
-      lv_byte = cv_data+lv_end_pos(1).
+      lv_abs = iv_offset + lv_end_pos.
+      lv_byte = iv_data+lv_abs(1).
       IF lv_byte BIT-AND lc_msb <> lc_zero.
         CONTINUE.
       ENDIF.
@@ -614,7 +648,8 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       lv_pos = lv_end_pos.
       WHILE lv_pos > cv_lower + 5 AND lv_end_pos - lv_pos < 9.
         lv_prev = lv_pos - 1.
-        lv_byte = cv_data+lv_prev(1).
+        lv_abs = iv_offset + lv_prev.
+        lv_byte = iv_data+lv_abs(1).
         IF lv_byte BIT-AND lc_msb = lc_zero.
           EXIT.
         ENDIF.
@@ -623,7 +658,8 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 
       WHILE lv_pos <= lv_end_pos.
         lv_cand = lv_pos - 4.
-        lv_byte = cv_data+lv_pos(1).
+        lv_abs = iv_offset + lv_pos.
+        lv_byte = iv_data+lv_abs(1).
         lv_pos = lv_pos + 1.
         IF lv_cand > cv_upper.
           EXIT.
@@ -636,7 +672,8 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 
         try_stream_end(
           EXPORTING
-            iv_data         = cv_data
+            iv_data         = iv_data
+            iv_offset       = iv_offset
             iv_length       = lv_cand
             iv_expected     = iv_expected
             iv_lower        = cv_lower
@@ -646,7 +683,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
             ev_exact        = lv_exact ).
         IF lv_exact = abap_true.
           cv_decompressed = lv_raw.
-          cv_data = cv_data+lv_cand.
+          ev_length = lv_cand.
           ev_ok = abap_true.
           RETURN.
         ELSEIF lv_ended = abap_false.
@@ -669,7 +706,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     ev_exact = abap_false.
 
     " First inflate with the 16-byte one tail (rejects truncated fixed-Huffman streams fastest)
-    CONCATENATE iv_data(iv_length) c_tail_ones INTO lv_prefix IN BYTE MODE.
+    CONCATENATE iv_data+iv_offset(iv_length) c_tail_ones INTO lv_prefix IN BYTE MODE.
     TRY.
         cl_abap_gzip=>decompress_binary(
           EXPORTING
@@ -682,6 +719,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     ENDTRY.
     IF lv_dec_len <> iv_expected
         OR inflates_to( iv_data         = iv_data
+                        iv_offset       = iv_offset
                         iv_length       = iv_length
                         iv_tail         = c_tail_zeros
                         iv_decompressed = ev_decompressed ) = abap_false.
@@ -693,6 +731,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     " Verify the stream had not already ended one byte earlier (unless already proven via iv_lower)
     IF iv_length - 1 <= iv_lower
         OR stream_ended_by( iv_data         = iv_data
+                            iv_offset       = iv_offset
                             iv_length       = iv_length - 1
                             iv_decompressed = ev_decompressed ) = abap_false.
       ev_exact = abap_true.
@@ -705,27 +744,31 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     DATA: lv_decompress_len TYPE i,
           lv_compressed     TYPE xstring,
           lv_compressed_len TYPE i,
+          lv_slice          TYPE xstring,
+          lv_slice_len      TYPE i,
           lv_end            TYPE i,
           lv_ok             TYPE abap_bool.
 
     decompress_by_header(
       EXPORTING
+        iv_data         = iv_data
         iv_expected     = iv_expected
         iv_last         = iv_last
       IMPORTING
         ev_ok           = lv_ok
       CHANGING
-        cv_data         = cv_data
+        cv_offset       = cv_offset
         cv_decompressed = cv_decompressed ).
     IF lv_ok = abap_true.
       RETURN.
     ENDIF.
 
     " Data the kernel cannot decompress takes the fallback below
+    lv_slice = iv_data+cv_offset.
     TRY.
         cl_abap_gzip=>decompress_binary(
           EXPORTING
-            gzip_in     = cv_data
+            gzip_in     = lv_slice
           IMPORTING
             raw_out     = cv_decompressed
             raw_out_len = lv_decompress_len ).
@@ -743,25 +786,28 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
           gzip_out     = lv_compressed
           gzip_out_len = lv_compressed_len ).
 
-      IF xstrlen( cv_data ) > lv_compressed_len AND lv_compressed(lv_compressed_len) = cv_data(lv_compressed_len).
-        cv_data = cv_data+lv_compressed_len.
+      IF xstrlen( lv_slice ) > lv_compressed_len AND lv_compressed(lv_compressed_len) = lv_slice(lv_compressed_len).
+        cv_offset = cv_offset + lv_compressed_len.
         RETURN.
       ENDIF.
 
       " Otherwise find the Adler-32 checksum that ends the stream
       lv_end = find_zlib_end(
-        iv_data         = cv_data
+        iv_data         = iv_data
+        iv_offset       = cv_offset
         iv_decompressed = cv_decompressed ).
       IF lv_end > 0.
-        cv_data = cv_data+lv_end.
+        cv_offset = cv_offset + lv_end.
         RETURN.
       ENDIF.
     ENDIF.
 
     " Last resort, slow: DEFLATE implemented in ABAP
     " This also fixes issues with TFS 2017 and visualstudio.com Git repos
-    zlib_decompress( CHANGING cv_data         = cv_data
+    lv_slice_len = xstrlen( lv_slice ).
+    zlib_decompress( CHANGING cv_data         = lv_slice
                               cv_decompressed = cv_decompressed ).
+    cv_offset = cv_offset + lv_slice_len - xstrlen( lv_slice ).
 
     IF xstrlen( cv_decompressed ) <> iv_expected.
       zcx_abapgit_exception=>raise( |Decompression failed| ).
@@ -943,31 +989,38 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
 * and the position is rejected.
 
     DATA: lv_adler32 TYPE zif_abapgit_git_definitions=>ty_adler32,
+          lv_len     TYPE i,
           lv_from    TYPE i,
-          lv_offset  TYPE i.
+          lv_offset  TYPE i,
+          lv_cand    TYPE i.
 
     rv_end = -1.
+
     lv_adler32 = zcl_abapgit_hash=>adler32( iv_decompressed ).
+    lv_len = xstrlen( iv_data ).
 
     " The shortest DEFLATE stream has two bytes
-    lv_from = 2.
-    WHILE lv_from < xstrlen( iv_data ).
+    lv_from = iv_offset + 2.
+    WHILE lv_from < lv_len.
       FIND FIRST OCCURRENCE OF lv_adler32 IN SECTION OFFSET lv_from OF iv_data
         IN BYTE MODE MATCH OFFSET lv_offset.
       IF sy-subrc <> 0.
         RETURN.
       ENDIF.
 
+      lv_cand = lv_offset - iv_offset.
       IF stream_ended_by( iv_data         = iv_data
-                          iv_length       = lv_offset
+                          iv_offset       = iv_offset
+                          iv_length       = lv_cand
                           iv_decompressed = iv_decompressed ) = abap_true.
         IF stream_ended_by( iv_data         = iv_data
-                            iv_length       = lv_offset - 1
+                            iv_offset       = iv_offset
+                            iv_length       = lv_cand - 1
                             iv_decompressed = iv_decompressed ) = abap_true.
           " Behind the end of the stream, every later position is as well
           RETURN.
         ENDIF.
-        rv_end = lv_offset.
+        rv_end = lv_cand.
         RETURN.
       ENDIF.
 
@@ -994,10 +1047,12 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     DATA: lv_byte     TYPE x LENGTH 1,
           lv_bits     TYPE x LENGTH 1,
           lv_bits_int TYPE i,
-          lv_factor   TYPE i.
+          lv_factor   TYPE i,
+          lv_data_len TYPE i.
 
-    lv_byte = cv_data(1).
-    cv_data = cv_data+1.
+    lv_data_len = xstrlen( iv_data ).
+    lv_byte = iv_data+cv_offset(1).
+    cv_offset = cv_offset + 1.
 
 * First byte: lower 4 bits contain the initial length value
     lv_bits = lv_byte BIT-AND lc_low4.
@@ -1009,11 +1064,11 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       IF sy-index > 1.
         lv_factor = lv_factor * 128. " 2^7, each subsequent byte shifts by 7 more bits
       ENDIF.
-      IF xstrlen( cv_data ) = 0.
+      IF cv_offset >= lv_data_len.
         EXIT.
       ENDIF.
-      lv_byte = cv_data(1).
-      cv_data = cv_data+1.
+      lv_byte = iv_data+cv_offset(1).
+      cv_offset = cv_offset + 1.
 * Add the lower 7 bits multiplied by the current factor
       lv_bits = lv_byte BIT-AND lc_low7.
       lv_bits_int = lv_bits.
@@ -1053,7 +1108,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     DATA: lv_prefix TYPE xstring,
           lv_raw    TYPE xstring.
 
-    CONCATENATE iv_data(iv_length) iv_tail INTO lv_prefix IN BYTE MODE.
+    CONCATENATE iv_data+iv_offset(iv_length) iv_tail INTO lv_prefix IN BYTE MODE.
     TRY.
         cl_abap_gzip=>decompress_binary(
           EXPORTING
@@ -1081,6 +1136,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     rv_ended = abap_false.
 
     IF inflates_to( iv_data         = iv_data
+                    iv_offset       = iv_offset
                     iv_length       = iv_length
                     iv_tail         = c_tail_ones
                     iv_decompressed = iv_decompressed ) = abap_false.
@@ -1088,6 +1144,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     ENDIF.
 
     rv_ended = inflates_to( iv_data         = iv_data
+                            iv_offset       = iv_offset
                             iv_length       = iv_length
                             iv_tail         = c_tail_zeros
                             iv_decompressed = iv_decompressed ).
