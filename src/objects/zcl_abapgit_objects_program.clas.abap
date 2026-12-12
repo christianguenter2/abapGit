@@ -23,11 +23,12 @@ CLASS zcl_abapgit_objects_program DEFINITION
 
     METHODS serialize_program
       IMPORTING
-        !io_xml     TYPE REF TO zif_abapgit_xml_output OPTIONAL
-        !is_item    TYPE zif_abapgit_definitions=>ty_item
-        !io_files   TYPE REF TO zcl_abapgit_objects_files
-        !iv_program TYPE syrepid OPTIONAL
-        !iv_extra   TYPE clike OPTIONAL
+        !io_xml        TYPE REF TO zif_abapgit_xml_output OPTIONAL
+        !is_item       TYPE zif_abapgit_definitions=>ty_item
+        !io_files      TYPE REF TO zcl_abapgit_objects_files
+        !iv_program    TYPE syrepid OPTIONAL
+        !iv_extra      TYPE clike OPTIONAL
+        !iv_skip_tpool TYPE abap_bool DEFAULT abap_false
       RAISING
         zcx_abapgit_exception.
     METHODS deserialize_program
@@ -1620,10 +1621,12 @@ CLASS zcl_abapgit_objects_program IMPLEMENTATION.
       iv_name  = lv_program_name
       iv_state = c_state-active ).
 
-    lt_tpool = li_report->read_textpool(
-      iv_name     = lv_program_name
-      iv_language = mv_language
-      iv_state    = c_state-active ).
+    IF iv_skip_tpool = abap_false.
+      lt_tpool = li_report->read_textpool(
+        iv_name     = lv_program_name
+        iv_language = mv_language
+        iv_state    = c_state-active ).
+    ENDIF.
 
     clear_abap_language_version( CHANGING cv_abap_language_version = ls_progdir-uccheck ).
 
