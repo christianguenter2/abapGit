@@ -78,7 +78,7 @@ CLASS zcl_abapgit_serialize DEFINITION
       ty_tasks TYPE HASHED TABLE OF ty_task WITH UNIQUE KEY task.
 
     CONSTANTS c_min_batch_size TYPE i VALUE 4.
-    CONSTANTS c_max_batch_size TYPE i VALUE 20.
+    CONSTANTS c_max_batch_size TYPE i VALUE 40.
     " Gives up when no task finishes for this long per object of the largest outstanding task
     CONSTANTS c_wait_seconds TYPE i VALUE 120.
 
