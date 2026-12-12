@@ -187,22 +187,36 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
 
     DATA lv_program TYPE progname.
     DATA lt_source  TYPE abaptxt255_tab.
+    DATA lv_hit     TYPE abap_bool.
+    DATA lv_exists  TYPE abap_bool.
 
     ASSERT iv_type = seop_ext_class_locals_def
       OR iv_type = seop_ext_class_locals_imp
       OR iv_type = seop_ext_class_macros
       OR iv_type = seop_ext_class_testclasses.
 
-    preload_local_includes( is_clskey ).
-
     lv_program = build_include_name(
       is_clskey = is_clskey
       iv_type   = iv_type ).
 
-    READ TABLE gt_existing_includes TRANSPORTING NO FIELDS
-      WITH KEY table_line = lv_program BINARY SEARCH.
-    IF sy-subrc <> 0.
-      RETURN.
+    zcl_abapgit_oo_base=>get_preloaded_local_include(
+      EXPORTING
+        iv_clsname = is_clskey-clsname
+        iv_program = lv_program
+      IMPORTING
+        ev_hit     = lv_hit
+        ev_exists  = lv_exists ).
+    IF lv_hit = abap_true.
+      IF lv_exists = abap_false.
+        RETURN.
+      ENDIF.
+    ELSE.
+      preload_local_includes( is_clskey ).
+      READ TABLE gt_existing_includes TRANSPORTING NO FIELDS
+        WITH KEY table_line = lv_program BINARY SEARCH.
+      IF sy-subrc <> 0.
+        RETURN.
+      ENDIF.
     ENDIF.
 
 * it looks like there is an issue in function module SEO_CLASS_GET_INCLUDE_SOURCE
@@ -375,20 +389,12 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
 
   METHOD serialize_testclasses.
 
-    DATA ls_vseoclass TYPE vseoclass.
+    DATA lv_with_unit_tests TYPE seoclassdf-with_unit_tests.
 
-    CALL FUNCTION 'SEO_CLIF_GET'
-      EXPORTING
-        cifkey       = is_clskey
-        version      = seoc_version_active
-      IMPORTING
-        class        = ls_vseoclass
-      EXCEPTIONS
-        not_existing = 1
-        deleted      = 2
-        model_only   = 3
-        OTHERS       = 4.
-    IF sy-subrc <> 0 OR ls_vseoclass-with_unit_tests = abap_false.
+    SELECT SINGLE with_unit_tests FROM seoclassdf INTO lv_with_unit_tests
+      WHERE clsname = is_clskey-clsname
+        AND version = seoc_version_active.
+    IF sy-subrc <> 0 OR lv_with_unit_tests = abap_false.
       mv_skip_testclass = abap_true.
       RETURN.
     ENDIF.

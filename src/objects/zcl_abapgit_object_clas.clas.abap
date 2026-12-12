@@ -759,7 +759,8 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
           ls_clskey           TYPE seoclskey,
           lt_langu_additional TYPE zif_abapgit_lang_definitions=>ty_langus,
           lt_language_filter  TYPE zif_abapgit_environment=>ty_system_language_filter,
-          lv_has_main_docu    TYPE abap_bool.
+          lv_has_main_docu    TYPE abap_bool,
+          lv_preloaded_hit    TYPE abap_bool.
 
     ls_clskey-clsname = ms_item-obj_name.
 
@@ -788,13 +789,23 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
     " Select all active languages of program texts, including main language
     lt_language_filter = mo_i18n_params->build_language_filter( ).
 
-    SELECT DISTINCT language
-      INTO TABLE lt_langu_additional
-      FROM d010tinf
-      WHERE r3state  = 'A'
-        AND prog     = mv_classpool_name
-        AND ( language IN lt_language_filter OR language = mv_language )
-      ORDER BY language.
+    zcl_abapgit_oo_base=>get_preloaded_d010tinf(
+      EXPORTING
+        iv_prog         = mv_classpool_name
+        iv_main_langu   = mv_language
+        it_langu_filter = lt_language_filter
+      IMPORTING
+        ev_hit          = lv_preloaded_hit
+        et_languages    = lt_langu_additional ).
+    IF lv_preloaded_hit = abap_false.
+      SELECT DISTINCT language
+        INTO TABLE lt_langu_additional
+        FROM d010tinf
+        WHERE r3state  = 'A'
+          AND prog     = mv_classpool_name
+          AND ( language IN lt_language_filter OR language = mv_language )
+        ORDER BY language.
+    ENDIF.
 
     ii_xml->add( iv_name = 'VSEOCLASS'
                  ig_data = ls_vseoclass ).
@@ -819,13 +830,24 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
       serialize_sotr( ii_xml ).
     ENDIF.
 
-    SELECT DISTINCT langu
-      INTO TABLE lt_langu_additional
-      FROM dokhl
-      WHERE id     = c_longtext_id-class
-        AND object = ls_clskey-clsname
-        AND ( langu IN lt_language_filter OR langu = mv_language )
-      ORDER BY langu.
+    zcl_abapgit_oo_base=>get_preloaded_dokhl(
+      EXPORTING
+        iv_id            = c_longtext_id-class
+        iv_object        = ls_clskey-clsname
+        iv_include_langu = mv_language
+        it_langu_filter  = lt_language_filter
+      IMPORTING
+        ev_hit           = lv_preloaded_hit
+        et_languages     = lt_langu_additional ).
+    IF lv_preloaded_hit = abap_false.
+      SELECT DISTINCT langu
+        INTO TABLE lt_langu_additional
+        FROM dokhl
+        WHERE id     = c_longtext_id-class
+          AND object = ls_clskey-clsname
+          AND ( langu IN lt_language_filter OR langu = mv_language )
+        ORDER BY langu.
+    ENDIF.
 
     READ TABLE lt_langu_additional WITH KEY table_line = mv_language TRANSPORTING NO FIELDS.
     lv_has_main_docu = boolc( sy-subrc = 0 ).
