@@ -510,38 +510,30 @@ CLASS zcl_abapgit_object_srvb IMPLEMENTATION.
     DATA lo_object_data TYPE REF TO if_wb_object_data_model.
 
     TRY.
-        IF mv_is_inactive_supported = abap_true.
-          TRY.
-              mi_persistence->get(
-                EXPORTING
-                  p_object_key     = mv_service_binding_key
-                  p_version        = 'I'
-                  p_data_selection = 'ST'
-                CHANGING
-                  p_object_data    = lo_object_data ).
+        TRY.
+            mi_persistence->get(
+              EXPORTING
+                p_object_key     = mv_service_binding_key
+                p_version        = 'A'
+                p_data_selection = 'ST'
+              CHANGING
+                p_object_data    = lo_object_data ).
+          CATCH cx_root.
+            CLEAR lo_object_data.
+        ENDTRY.
 
-            CATCH cx_root.
-              mi_persistence->get(
-                EXPORTING
-                  p_object_key     = mv_service_binding_key
-                  p_version        = 'A'
-                  p_data_selection = 'ST'
-                CHANGING
-                  p_object_data    = lo_object_data ).
+        rv_bool = boolc( lo_object_data IS NOT INITIAL AND lo_object_data->get_object_key( ) IS NOT INITIAL ).
 
-          ENDTRY.
-        ELSE.
-
+        IF rv_bool = abap_false AND mv_is_inactive_supported = abap_true.
           mi_persistence->get(
             EXPORTING
               p_object_key     = mv_service_binding_key
-              p_version        = 'A'
+              p_version        = 'I'
               p_data_selection = 'ST'
             CHANGING
               p_object_data    = lo_object_data ).
-
+          rv_bool = boolc( lo_object_data IS NOT INITIAL AND lo_object_data->get_object_key( ) IS NOT INITIAL ).
         ENDIF.
-        rv_bool = boolc( lo_object_data IS NOT INITIAL AND lo_object_data->get_object_key( ) IS NOT INITIAL ).
       CATCH cx_root.
         rv_bool = abap_false.
     ENDTRY.
