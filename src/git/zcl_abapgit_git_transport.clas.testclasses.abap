@@ -18,6 +18,7 @@ CLASS ltcl_git_transport DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHO
       parse_v2_caps_v1_fallback FOR TESTING RAISING cx_static_check,
       parse_v2_caps_http_backend FOR TESTING RAISING cx_static_check,
       advertisement_regex FOR TESTING RAISING cx_static_check,
+      v2_cache_direct_failed FOR TESTING RAISING cx_static_check,
       parse_v2_caps_err FOR TESTING RAISING cx_static_check,
       build_v2_request_no_args FOR TESTING RAISING cx_static_check,
       build_v2_request_with_args FOR TESTING RAISING cx_static_check,
@@ -313,6 +314,36 @@ CLASS ltcl_git_transport IMPLEMENTATION.
     lv_data = |<html><body>Login</body></html>|.
     FIND REGEX zcl_abapgit_git_transport=>c_advertisement_regex IN lv_data ##REGEX_POSIX.
     cl_abap_unit_assert=>assert_subrc( exp = 4 ).
+
+  ENDMETHOD.
+
+  METHOD v2_cache_direct_failed.
+
+    CONSTANTS lc_url TYPE string VALUE 'https://example.org/unit-test/v2-cache.git'.
+
+    DATA ls_cache TYPE zcl_abapgit_git_transport=>ty_v2_cache.
+
+    ls_cache-url = lc_url.
+    ls_cache-caps-supported = abap_true.
+    ls_cache-caps-ls_refs = abap_true.
+    ls_cache-caps-fetch = abap_true.
+    INSERT ls_cache INTO TABLE zcl_abapgit_git_transport=>gt_v2_cache.
+
+    " Unknown URL: nothing happens
+    zcl_abapgit_git_transport=>v2_direct_failed( 'https://example.org/unit-test/unknown.git' ).
+
+    zcl_abapgit_git_transport=>v2_direct_failed( lc_url ).
+
+    READ TABLE zcl_abapgit_git_transport=>gt_v2_cache INTO ls_cache WITH TABLE KEY url = lc_url.
+    cl_abap_unit_assert=>assert_subrc( exp = 0 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_cache-no_direct
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_cache-caps-supported
+      exp = abap_true ).
+
+    DELETE TABLE zcl_abapgit_git_transport=>gt_v2_cache WITH TABLE KEY url = lc_url.
 
   ENDMETHOD.
 

@@ -19,10 +19,13 @@ CLASS zcl_abapgit_http DEFINITION
            END OF ty_key_value.
     TYPES ty_headers TYPE STANDARD TABLE OF ty_key_value WITH DEFAULT KEY.
 
+    "! Creates the client and sends a GET request with it_headers. With iv_send = abap_false the
+    "! client is only prepared (stored authorization, exit) for a request the caller sends itself
     CLASS-METHODS create_by_url
       IMPORTING
         !iv_url          TYPE string
         it_headers       TYPE ty_headers OPTIONAL
+        !iv_send         TYPE abap_bool DEFAULT abap_true
       RETURNING
         VALUE(ro_client) TYPE REF TO zcl_abapgit_http_client
       RAISING
@@ -224,6 +227,10 @@ CLASS zcl_abapgit_http IMPLEMENTATION.
     zcl_abapgit_exit=>get_instance( )->http_client(
       iv_url    = iv_url
       ii_client = li_client ).
+
+    IF iv_send = abap_false.
+      RETURN.
+    ENDIF.
 
     ro_client->send_receive( ).
     IF check_auth_requested( li_client ) = abap_true.

@@ -37,11 +37,20 @@ CLASS zcl_abapgit_http_client DEFINITION PUBLIC CREATE PUBLIC.
         iv_value TYPE string
       RAISING
         zcx_abapgit_exception.
+    "! True once a request was sent, false for a client from create_by_url( iv_send = abap_false )
+    METHODS is_request_sent
+      RETURNING
+        VALUE(rv_sent) TYPE abap_bool.
+    "! Continues with the connection of io_client, e.g. after a retry on a new client
+    METHODS take_over
+      IMPORTING
+        io_client TYPE REF TO zcl_abapgit_http_client.
 
   PROTECTED SECTION.
   PRIVATE SECTION.
     DATA: mi_client TYPE REF TO if_http_client,
-          mo_digest TYPE REF TO zcl_abapgit_http_digest.
+          mo_digest TYPE REF TO zcl_abapgit_http_digest,
+          mv_sent   TYPE abap_bool.
 
 ENDCLASS.
 
@@ -127,11 +136,25 @@ CLASS zcl_abapgit_http_client IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD is_request_sent.
+    rv_sent = mv_sent.
+  ENDMETHOD.
+
+
+  METHOD take_over.
+    mi_client = io_client->mi_client.
+    mo_digest = io_client->mo_digest.
+    mv_sent   = io_client->mv_sent.
+  ENDMETHOD.
+
+
   METHOD send_receive.
 
     DATA: lv_text    TYPE string,
           lv_code    TYPE i,
           lv_message TYPE string.
+
+    mv_sent = abap_true.
 
     mi_client->send(
       EXCEPTIONS

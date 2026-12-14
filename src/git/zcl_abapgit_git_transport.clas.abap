@@ -63,6 +63,16 @@ CLASS zcl_abapgit_git_transport DEFINITION
         fetch_shallow TYPE abap_bool,
         fetch_filter  TYPE abap_bool,
       END OF ty_v2_capabilities .
+    TYPES:
+      BEGIN OF ty_v2_cache,
+        url       TYPE string,
+        caps      TYPE ty_v2_capabilities,
+        no_direct TYPE abap_bool,
+      END OF ty_v2_cache .
+
+    " Usable v2 capabilities per URL for this session. Known v2 servers get their command without
+    " the GET info/refs first, which saves a round trip per operation
+    CLASS-DATA gt_v2_cache TYPE HASHED TABLE OF ty_v2_cache WITH UNIQUE KEY url .
 
     CONSTANTS:
       BEGIN OF c_service,
@@ -116,6 +126,20 @@ CLASS zcl_abapgit_git_transport DEFINITION
         !eo_client  TYPE REF TO zcl_abapgit_http_client
         !es_v2_caps TYPE ty_v2_capabilities
         !ev_v1_data TYPE string
+      RAISING
+        zcx_abapgit_exception .
+    "! A v2 command failed on a client from the cache: always get the advertisement first from now on
+    CLASS-METHODS v2_direct_failed
+      IMPORTING
+        !iv_url TYPE string .
+    CLASS-METHODS send_v2_request
+      IMPORTING
+        !io_client     TYPE REF TO zcl_abapgit_http_client
+        !iv_url        TYPE string
+        !iv_request    TYPE xstring
+        !iv_close      TYPE abap_bool
+      RETURNING
+        VALUE(rv_data) TYPE xstring
       RAISING
         zcx_abapgit_exception .
     CLASS-METHODS branch_list
@@ -355,8 +379,21 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
   METHOD discover_upload_pack.
 
     DATA lv_data TYPE string.
+    DATA ls_cache TYPE ty_v2_cache.
+
+    FIELD-SYMBOLS <ls_cache> TYPE ty_v2_cache.
 
     CLEAR: eo_client, es_v2_caps, ev_v1_data.
+
+    READ TABLE gt_v2_cache ASSIGNING <ls_cache> WITH TABLE KEY url = iv_url.
+    IF sy-subrc = 0 AND <ls_cache>-no_direct = abap_false.
+      " Known v2 server: no GET, the caller's first v2 command is the first request
+      eo_client = zcl_abapgit_http=>create_by_url(
+        iv_url  = iv_url
+        iv_send = abap_false ).
+      es_v2_caps = <ls_cache>-caps.
+      RETURN.
+    ENDIF.
 
     eo_client = request_advertisement(
       iv_url = iv_url
@@ -386,6 +423,29 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
         iv_key   = c_protocol_header
         iv_value = c_protocol_v0 ).
       ev_v1_data = lv_data.
+    ELSE.
+      READ TABLE gt_v2_cache ASSIGNING <ls_cache> WITH TABLE KEY url = iv_url.
+      IF sy-subrc = 0.
+        <ls_cache>-caps = es_v2_caps.
+      ELSE.
+        ls_cache-url  = iv_url.
+        ls_cache-caps = es_v2_caps.
+        INSERT ls_cache INTO TABLE gt_v2_cache.
+      ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD v2_direct_failed.
+
+    FIELD-SYMBOLS <ls_cache> TYPE ty_v2_cache.
+
+    " Keep the entry, but never skip the GET again for this URL, e.g. with digest authentication,
+    " which needs the challenge of the GET
+    READ TABLE gt_v2_cache ASSIGNING <ls_cache> WITH TABLE KEY url = iv_url.
+    IF sy-subrc = 0.
+      <ls_cache>-no_direct = abap_true.
     ENDIF.
 
   ENDMETHOD.
@@ -703,11 +763,53 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
 
   METHOD send_v2_command.
 
-    DATA lv_request TYPE xstring.
+    DATA: lv_request TYPE xstring,
+          lv_direct  TYPE abap_bool,
+          lo_client  TYPE REF TO zcl_abapgit_http_client,
+          lx_error   TYPE REF TO zcx_abapgit_exception.
 
     lv_request = build_v2_request(
       iv_command   = iv_command
       it_arguments = it_arguments ).
+
+    " Client from the cache of known v2 servers, which skipped the GET info/refs
+    lv_direct = boolc( io_client->is_request_sent( ) = abap_false ).
+
+    TRY.
+        rv_response = send_v2_request(
+          io_client  = io_client
+          iv_url     = iv_url
+          iv_request = lv_request
+          iv_close   = iv_close ).
+      CATCH zcx_abapgit_exception INTO lx_error.
+        IF lv_direct = abap_false.
+          RAISE EXCEPTION lx_error.
+        ENDIF.
+
+        " E.g. digest authentication or expired credentials, which only the GET handles.
+        " Do the GET now, continue on its connection and send the command again
+        v2_direct_failed( iv_url ).
+        io_client->close( ).
+        lo_client = request_advertisement(
+          iv_url = iv_url
+          iv_v2  = abap_true ).
+        IF parse_v2_capabilities( lo_client->get_cdata( ) )-supported = abap_false.
+          lo_client->close( ).
+          RAISE EXCEPTION lx_error.
+        ENDIF.
+        io_client->take_over( lo_client ).
+
+        rv_response = send_v2_request(
+          io_client  = io_client
+          iv_url     = iv_url
+          iv_request = lv_request
+          iv_close   = iv_close ).
+    ENDTRY.
+
+  ENDMETHOD.
+
+
+  METHOD send_v2_request.
 
     io_client->set_headers(
       iv_url     = iv_url
@@ -718,9 +820,9 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
       iv_value = c_protocol_v2 ).
 
     IF iv_close = abap_true.
-      rv_response = io_client->send_receive_close( lv_request ).
+      rv_data = io_client->send_receive_close( iv_request ).
     ELSE.
-      rv_response = io_client->send_receive_data( lv_request ).
+      rv_data = io_client->send_receive_data( iv_request ).
     ENDIF.
 
   ENDMETHOD.
