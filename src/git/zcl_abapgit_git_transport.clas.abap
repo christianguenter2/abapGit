@@ -70,6 +70,7 @@ CLASS zcl_abapgit_git_transport DEFINITION
         upload  TYPE string VALUE 'upload',                   "#EC NOTEXT
       END OF c_service .
     CONSTANTS c_protocol_header TYPE string VALUE 'Git-Protocol' ##NO_TEXT.
+    CONSTANTS c_protocol_v0     TYPE string VALUE 'version=0' ##NO_TEXT.
     CONSTANTS c_protocol_v2     TYPE string VALUE 'version=2' ##NO_TEXT.
     CONSTANTS c_flush_pkt       TYPE c LENGTH 4 VALUE '0000' ##NO_TEXT.
     " With protocol v2, git http-backend leaves out the '# service=' pkt-line and starts with 'version 2'
@@ -378,9 +379,12 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
         CLEAR eo_client.
         zcx_abapgit_exception=>raise( 'Git server offers protocol v2 only, without ls-refs or fetch' ).
       ENDIF.
-    ENDIF.
-
-    IF es_v2_caps-supported = abap_false.
+      ev_v1_data = lv_data.
+    ELSEIF es_v2_caps-supported = abap_false.
+      " Server answered v1 despite Git-Protocol: version=2; downgrade header for any subsequent v1 POST
+      eo_client->set_header(
+        iv_key   = c_protocol_header
+        iv_value = c_protocol_v0 ).
       ev_v1_data = lv_data.
     ENDIF.
 
@@ -450,6 +454,7 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
           lv_prefix         TYPE string,
           lv_arg            TYPE string,
           lv_response       TYPE xstring,
+          lv_has_prefix     TYPE abap_bool,
           lv_head_requested TYPE abap_bool.
 
     APPEND 'peel' TO lt_arguments.
@@ -457,10 +462,19 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
 
     LOOP AT it_prefixes INTO lv_prefix.
       IF lv_prefix IS NOT INITIAL.
+        lv_has_prefix = abap_true.
+        IF lv_prefix = zif_abapgit_git_definitions=>c_head_name.
+          lv_head_requested = abap_true.
+        ENDIF.
         lv_arg = |ref-prefix { lv_prefix }|.
         APPEND lv_arg TO lt_arguments.
       ENDIF.
     ENDLOOP.
+
+    " Without ref-prefix arguments the server lists all refs, HEAD included
+    IF lv_has_prefix = abap_false.
+      lv_head_requested = abap_true.
+    ENDIF.
 
     lv_response = send_v2_command(
       io_client    = io_client
@@ -468,12 +482,6 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
       iv_command   = 'ls-refs'
       it_arguments = lt_arguments
       iv_close     = iv_close ).
-
-    " Without ref-prefix arguments the server lists all refs, HEAD included
-    READ TABLE it_prefixes TRANSPORTING NO FIELDS WITH KEY table_line = zif_abapgit_git_definitions=>c_head_name.
-    IF sy-subrc = 0 OR lines( it_prefixes ) = 0.
-      lv_head_requested = abap_true.
-    ENDIF.
 
     CREATE OBJECT ri_branch_list TYPE zcl_abapgit_git_branch_list
       EXPORTING
