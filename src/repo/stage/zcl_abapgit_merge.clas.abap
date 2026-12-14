@@ -250,15 +250,24 @@ CLASS zcl_abapgit_merge IMPLEMENTATION.
   METHOD fetch_git.
 
     DATA: li_branch_list TYPE REF TO zif_abapgit_git_branch_list,
-          lt_upload      TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt.
+          lt_upload      TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt,
+          lt_prefixes    TYPE string_table,
+          lv_source_ref  TYPE string,
+          lv_target_ref  TYPE string.
 
-    li_branch_list = zcl_abapgit_git_factory=>get_git_transport( )->branches( ms_merge-repo_online->get_url( ) ).
+    lv_source_ref = zcl_abapgit_git_branch_utils=>complete_heads_branch_name( mv_source_branch ).
+    lv_target_ref = zcl_abapgit_git_branch_utils=>complete_heads_branch_name( mi_repo_online->get_selected_branch( ) ).
 
-    ms_merge-source = li_branch_list->find_by_name(
-      zcl_abapgit_git_branch_utils=>complete_heads_branch_name( mv_source_branch ) ).
+    APPEND lv_source_ref TO lt_prefixes.
+    APPEND lv_target_ref TO lt_prefixes.
 
-    ms_merge-target = li_branch_list->find_by_name(
-      zcl_abapgit_git_branch_utils=>complete_heads_branch_name( mi_repo_online->get_selected_branch( ) ) ).
+    li_branch_list = zcl_abapgit_git_factory=>get_git_transport( )->branches(
+      iv_url      = ms_merge-repo_online->get_url( )
+      it_prefixes = lt_prefixes ).
+
+    ms_merge-source = li_branch_list->find_by_name( lv_source_ref ).
+
+    ms_merge-target = li_branch_list->find_by_name( lv_target_ref ).
 
     APPEND ms_merge-source TO lt_upload.
     APPEND ms_merge-target TO lt_upload.

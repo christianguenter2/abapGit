@@ -123,11 +123,16 @@ CLASS zcl_abapgit_repo_srv IMPLEMENTATION.
   METHOD determine_branch_name.
 
     DATA lo_branch_list TYPE REF TO zif_abapgit_git_branch_list.
+    DATA lt_prefixes    TYPE string_table.
 
     rv_name = iv_name.
     IF rv_name IS INITIAL.
       ASSERT NOT iv_url IS INITIAL.
-      lo_branch_list = zcl_abapgit_git_factory=>get_git_transport( )->branches( iv_url ).
+      APPEND zif_abapgit_git_definitions=>c_head_name TO lt_prefixes.
+      APPEND zif_abapgit_git_definitions=>c_git_branch-heads_prefix TO lt_prefixes.
+      lo_branch_list = zcl_abapgit_git_factory=>get_git_transport( )->branches(
+        iv_url      = iv_url
+        it_prefixes = lt_prefixes ).
       rv_name = lo_branch_list->get_head_symref( ).
     ELSEIF -1 = find(
         val = rv_name

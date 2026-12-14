@@ -83,10 +83,15 @@ CLASS zcl_abapgit_popup_branch_list IMPLEMENTATION.
     DATA lo_branches    TYPE REF TO zif_abapgit_git_branch_list.
     DATA lv_head_symref TYPE string.
     DATA lv_text        TYPE string.
+    DATA lt_prefixes    TYPE string_table.
 
     FIELD-SYMBOLS <ls_branch> LIKE LINE OF rt_branches.
 
-    lo_branches    = zcl_abapgit_git_factory=>get_git_transport( )->branches( mv_repo_url ).
+    APPEND zif_abapgit_git_definitions=>c_head_name TO lt_prefixes.
+    APPEND zif_abapgit_git_definitions=>c_git_branch-heads_prefix TO lt_prefixes.
+    lo_branches    = zcl_abapgit_git_factory=>get_git_transport( )->branches(
+      iv_url      = mv_repo_url
+      it_prefixes = lt_prefixes ).
     rt_branches    = lo_branches->get_branches_only( ).
     lv_head_symref = lo_branches->get_head_symref( ).
 

@@ -500,8 +500,10 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     IF lv_new_branch_name IS NOT INITIAL.
       " check if branch already exists
       lt_branches = zcl_abapgit_git_factory=>get_git_transport(
-                                          )->branches( mi_repo_online->get_url( )
-                                          )->get_branches_only( ).
+        )->branches(
+          iv_url    = mi_repo_online->get_url( )
+          iv_prefix = branch_name_to_internal( lv_new_branch_name )
+        )->get_branches_only( ).
       READ TABLE lt_branches TRANSPORTING NO FIELDS WITH TABLE KEY name_key
         COMPONENTS name = branch_name_to_internal( lv_new_branch_name ).
       IF sy-subrc = 0.

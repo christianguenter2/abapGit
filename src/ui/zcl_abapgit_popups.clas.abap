@@ -174,13 +174,18 @@ CLASS zcl_abapgit_popups IMPLEMENTATION.
           lv_head_suffix TYPE string,
           lv_head_symref TYPE string,
           lv_text        TYPE string,
-          lt_selection   TYPE TABLE OF spopli.
+          lt_selection   TYPE TABLE OF spopli,
+          lt_prefixes    TYPE string_table.
 
     FIELD-SYMBOLS: <ls_sel>    LIKE LINE OF lt_selection,
                    <ls_branch> LIKE LINE OF lt_branches.
 
 
-    lo_branches    = zcl_abapgit_git_factory=>get_git_transport( )->branches( iv_url ).
+    APPEND zif_abapgit_git_definitions=>c_head_name TO lt_prefixes.
+    APPEND zif_abapgit_git_definitions=>c_git_branch-heads_prefix TO lt_prefixes.
+    lo_branches    = zcl_abapgit_git_factory=>get_git_transport( )->branches(
+      iv_url      = iv_url
+      it_prefixes = lt_prefixes ).
     lt_branches    = lo_branches->get_branches_only( ).
     lv_head_suffix = | ({ zif_abapgit_git_definitions=>c_head_name })|.
     lv_head_symref = lo_branches->get_head_symref( ).

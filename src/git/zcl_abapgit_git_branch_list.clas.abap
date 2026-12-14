@@ -7,7 +7,8 @@ CLASS zcl_abapgit_git_branch_list DEFINITION
 
     METHODS constructor
       IMPORTING
-        !iv_data TYPE string
+        !iv_data    TYPE string OPTIONAL
+        !iv_data_v2 TYPE xstring OPTIONAL
       RAISING
         zcx_abapgit_exception .
 
@@ -40,6 +41,14 @@ CLASS zcl_abapgit_git_branch_list DEFINITION
         !ev_head_symref TYPE string
       RAISING
         zcx_abapgit_exception .
+    CLASS-METHODS parse_branch_list_v2
+      IMPORTING
+        !iv_data        TYPE xstring
+      EXPORTING
+        !et_list        TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt
+        !ev_head_symref TYPE string
+      RAISING
+        zcx_abapgit_exception .
     CLASS-METHODS parse_head_params
       IMPORTING
         !iv_data              TYPE string
@@ -54,12 +63,21 @@ CLASS zcl_abapgit_git_branch_list IMPLEMENTATION.
 
   METHOD constructor.
 
-    parse_branch_list(
-      EXPORTING
-        iv_data        = iv_data
-      IMPORTING
-        et_list        = mt_branches
-        ev_head_symref = mv_head_symref ).
+    IF iv_data_v2 IS SUPPLIED.
+      parse_branch_list_v2(
+        EXPORTING
+          iv_data        = iv_data_v2
+        IMPORTING
+          et_list        = mt_branches
+          ev_head_symref = mv_head_symref ).
+    ELSE.
+      parse_branch_list(
+        EXPORTING
+          iv_data        = iv_data
+        IMPORTING
+          et_list        = mt_branches
+          ev_head_symref = mv_head_symref ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -194,6 +212,139 @@ CLASS zcl_abapgit_git_branch_list IMPLEMENTATION.
         it_result            = lt_result
         iv_current_row_index = lv_current_row_index ).
       IF <ls_branch>-name = zif_abapgit_git_definitions=>c_head_name OR <ls_branch>-name = ev_head_symref.
+        <ls_branch>-is_head = abap_true.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD parse_branch_list_v2.
+
+    CONSTANTS lc_symref_prefix TYPE string VALUE 'symref-target:'.
+    CONSTANTS lc_peeled_prefix TYPE string VALUE 'peeled:'.
+
+    DATA: lv_offset      TYPE i,
+          lv_total       TYPE i,
+          lv_len         TYPE i,
+          lv_payload_off TYPE i,
+          lv_payload_len TYPE i,
+          lv_hex4        TYPE xstring,
+          lv_payload     TYPE xstring,
+          lv_line        TYPE string,
+          lv_line_len    TYPE i,
+          lv_last_off    TYPE i,
+          lt_parts       TYPE string_table,
+          lv_oid         TYPE string,
+          lv_name        TYPE string,
+          lv_attr        TYPE string,
+          lv_peeled      TYPE zif_abapgit_git_definitions=>ty_sha1.
+
+    FIELD-SYMBOLS: <ls_branch> LIKE LINE OF et_list.
+
+    CLEAR: et_list, ev_head_symref.
+
+    lv_total = xstrlen( iv_data ).
+    lv_offset = 0.
+
+    WHILE lv_offset < lv_total.
+      IF lv_total - lv_offset < 4.
+        zcx_abapgit_exception=>raise( 'Invalid pkt-line length in ls-refs response' ).
+      ENDIF.
+
+      lv_hex4 = iv_data+lv_offset(4).
+      lv_len = zcl_abapgit_git_utils=>length_utf8_hex( lv_hex4 ).
+
+      IF lv_len = 0.
+        " flush-pkt terminates ls-refs response
+        EXIT.
+      ELSEIF lv_len = 1 OR lv_len = 2.
+        " delim-pkt (0001) or response-end-pkt (0002)
+        lv_offset = lv_offset + 4.
+        CONTINUE.
+      ELSEIF lv_len < 4 OR lv_offset + lv_len > lv_total.
+        zcx_abapgit_exception=>raise( 'Invalid pkt-line length in ls-refs response' ).
+      ENDIF.
+
+      lv_payload_off = lv_offset + 4.
+      lv_payload_len = lv_len - 4.
+      lv_offset = lv_offset + lv_len.
+
+      IF lv_payload_len = 0.
+        CONTINUE.
+      ENDIF.
+
+      lv_payload = iv_data+lv_payload_off(lv_payload_len).
+      lv_line = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_payload ).
+
+      lv_line_len = strlen( lv_line ).
+      IF lv_line_len > 0.
+        lv_last_off = lv_line_len - 1.
+        IF lv_line+lv_last_off(1) = cl_abap_char_utilities=>newline.
+          lv_line = lv_line(lv_last_off).
+        ENDIF.
+      ENDIF.
+
+      IF lv_line IS INITIAL.
+        CONTINUE.
+      ENDIF.
+
+      IF strlen( lv_line ) >= 4 AND lv_line(4) = `ERR `.
+        zcx_abapgit_exception=>raise( lv_line ).
+      ENDIF.
+
+      CLEAR: lt_parts, lv_oid, lv_name, lv_peeled.
+      SPLIT lv_line AT space INTO TABLE lt_parts.
+      IF lines( lt_parts ) < 2.
+        CONTINUE.
+      ENDIF.
+
+      READ TABLE lt_parts INTO lv_oid INDEX 1.
+      READ TABLE lt_parts INTO lv_name INDEX 2.
+
+      LOOP AT lt_parts INTO lv_attr FROM 3.
+        IF strlen( lv_attr ) > 14 AND lv_attr(14) = lc_symref_prefix.
+          IF lv_name = zif_abapgit_git_definitions=>c_head_name.
+            ev_head_symref = lv_attr+14.
+          ENDIF.
+        ELSEIF strlen( lv_attr ) > 7 AND lv_attr(7) = lc_peeled_prefix.
+          lv_peeled = lv_attr+7.
+        ENDIF.
+      ENDLOOP.
+
+      IF lv_oid = 'unborn'.
+        CONTINUE.
+      ENDIF.
+
+      ASSERT lv_name IS NOT INITIAL.
+
+      APPEND INITIAL LINE TO et_list ASSIGNING <ls_branch>.
+      <ls_branch>-sha1         = lv_oid.
+      <ls_branch>-name         = lv_name.
+      <ls_branch>-display_name = zcl_abapgit_git_branch_utils=>get_display_name( lv_name ).
+      IF lv_peeled IS NOT INITIAL AND lv_name CP zif_abapgit_git_definitions=>c_git_branch-tags.
+        <ls_branch>-type = zif_abapgit_git_definitions=>c_git_branch_type-annotated_tag.
+
+        APPEND INITIAL LINE TO et_list ASSIGNING <ls_branch>.
+        <ls_branch>-sha1         = lv_peeled.
+        <ls_branch>-name         = zcl_abapgit_git_tag=>add_peel( lv_name ).
+        <ls_branch>-display_name = zcl_abapgit_git_branch_utils=>get_display_name( lv_name ).
+        <ls_branch>-type         = zif_abapgit_git_definitions=>c_git_branch_type-lightweight_tag.
+      ELSE.
+        <ls_branch>-type = zcl_abapgit_git_branch_utils=>get_type( lv_name ).
+      ENDIF.
+    ENDWHILE.
+
+    IF ev_head_symref IS INITIAL.
+      READ TABLE et_list ASSIGNING <ls_branch> INDEX 1.
+      IF sy-subrc = 0 AND <ls_branch>-name CS zif_abapgit_git_definitions=>c_git_branch-heads_prefix.
+        ev_head_symref = <ls_branch>-name.
+      ENDIF.
+    ENDIF.
+
+    LOOP AT et_list ASSIGNING <ls_branch>.
+      IF <ls_branch>-name = zif_abapgit_git_definitions=>c_head_name
+          OR ( ev_head_symref IS NOT INITIAL AND <ls_branch>-name = ev_head_symref ).
         <ls_branch>-is_head = abap_true.
       ENDIF.
     ENDLOOP.

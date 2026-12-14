@@ -100,7 +100,9 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
     ELSE.
       IF lv_commit IS INITIAL.
         lv_commit = zcl_abapgit_git_factory=>get_git_transport(
-          )->branches( get_url( )
+          )->branches(
+            iv_url    = get_url( )
+            iv_prefix = get_selected_branch( )
           )->find_by_name( get_selected_branch( ) )-sha1.
       ENDIF.
 
@@ -174,8 +176,10 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
       lv_display_name TYPE string.
 
     lt_branches = zcl_abapgit_git_factory=>get_git_transport(
-                                        )->branches( get_url( )
-                                        )->get_branches_only( ).
+      )->branches(
+        iv_url    = get_url( )
+        iv_prefix = iv_name
+      )->get_branches_only( ).
 
     READ TABLE lt_branches WITH TABLE KEY name_key
                            COMPONENTS name = iv_name
@@ -200,12 +204,17 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
       lx_error       TYPE REF TO zcx_abapgit_exception,
       lv_branch      TYPE string,
       lv_head        TYPE string,
-      lv_msg         TYPE string.
+      lv_msg         TYPE string,
+      lt_prefixes    TYPE string_table.
 
     lv_branch = get_selected_branch( ).
 
     IF lv_branch IS NOT INITIAL.
-      li_branch_list = zcl_abapgit_git_factory=>get_git_transport( )->branches( get_url( ) ).
+      APPEND zif_abapgit_git_definitions=>c_head_name TO lt_prefixes.
+      APPEND lv_branch TO lt_prefixes.
+      li_branch_list = zcl_abapgit_git_factory=>get_git_transport( )->branches(
+        iv_url      = get_url( )
+        it_prefixes = lt_prefixes ).
 
       TRY.
           li_branch_list->find_by_name( lv_branch ).

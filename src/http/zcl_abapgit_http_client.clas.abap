@@ -12,6 +12,10 @@ CLASS zcl_abapgit_http_client DEFINITION PUBLIC CREATE PUBLIC.
         IMPORTING iv_data        TYPE xstring
         RETURNING VALUE(rv_data) TYPE xstring
         RAISING   zcx_abapgit_exception,
+      send_receive_data
+        IMPORTING iv_data        TYPE xstring
+        RETURNING VALUE(rv_data) TYPE xstring
+        RAISING   zcx_abapgit_exception,
       get_cdata
         RETURNING VALUE(rv_value) TYPE string,
       check_http_200
@@ -168,12 +172,19 @@ CLASS zcl_abapgit_http_client IMPLEMENTATION.
 
   METHOD send_receive_close.
 
+    rv_data = send_receive_data( iv_data ).
+    mi_client->close( ).
+
+  ENDMETHOD.
+
+
+  METHOD send_receive_data.
+
 * do not use set_cdata as it modifies the Content-Type header field
     mi_client->request->set_data( iv_data ).
     send_receive( ).
     check_http_200( ).
     rv_data = mi_client->response->get_data( ).
-    mi_client->close( ).
 
   ENDMETHOD.
 

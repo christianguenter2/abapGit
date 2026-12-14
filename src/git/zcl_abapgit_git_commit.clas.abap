@@ -172,6 +172,7 @@ CLASS zcl_abapgit_git_commit IMPLEMENTATION.
         iv_url          = iv_repo_url
         iv_branch_name  = iv_branch_name
         iv_deepen_level = iv_deepen_level
+        iv_filter       = 'tree:0'
       IMPORTING
         ev_branch       = rs_pull_result-commit
         et_objects      = lt_objects ).
@@ -203,6 +204,7 @@ CLASS zcl_abapgit_git_commit IMPLEMENTATION.
         iv_url          = iv_repo_url
         iv_deepen_level = iv_deepen_level
         iv_hash         = iv_commit_hash
+        iv_filter       = 'tree:0'
       IMPORTING
         et_objects      = lt_objects ).
 

@@ -323,9 +323,11 @@ CLASS zcl_abapgit_git_porcelain IMPLEMENTATION.
       lt_tags     TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt.
 
     " For annotated tags, find the correct commit
-    li_branches = zcl_abapgit_git_factory=>get_git_transport( )->branches( iv_url ).
-    lt_tags     = li_branches->get_tags_only( ).
     lv_tag      = zcl_abapgit_git_tag=>remove_peel( is_tag-name ).
+    li_branches = zcl_abapgit_git_factory=>get_git_transport( )->branches(
+      iv_url    = iv_url
+      iv_prefix = lv_tag ).
+    lt_tags     = li_branches->get_tags_only( ).
 
     READ TABLE lt_tags INTO ls_tag WITH KEY name_key COMPONENTS name = lv_tag.
     IF sy-subrc <> 0.

@@ -141,7 +141,9 @@ CLASS zcl_abapgit_gui_page_merge_sel IMPLEMENTATION.
 
     DATA lo_branches TYPE REF TO zif_abapgit_git_branch_list.
 
-    lo_branches = zcl_abapgit_git_factory=>get_git_transport( )->branches( mi_repo_online->get_url( ) ).
+    lo_branches = zcl_abapgit_git_factory=>get_git_transport( )->branches(
+      iv_url    = mi_repo_online->get_url( )
+      iv_prefix = zif_abapgit_git_definitions=>c_git_branch-heads_prefix ).
     mt_branches = lo_branches->get_branches_only( ).
 
     DELETE mt_branches WHERE name = zif_abapgit_git_definitions=>c_head_name.

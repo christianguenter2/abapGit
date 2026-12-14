@@ -9,28 +9,9 @@ CLASS zcl_abapgit_gitv2_porcelain DEFINITION
 
   PROTECTED SECTION.
   PRIVATE SECTION.
-    CONSTANTS:
-      BEGIN OF c_service,
-        receive TYPE string VALUE 'receive',                "#EC NOTEXT
-        upload  TYPE string VALUE 'upload',                 "#EC NOTEXT
-      END OF c_service .
-
-    CONSTANTS c_flush_pkt TYPE c LENGTH 4 VALUE '0000'.
-    CONSTANTS c_delim_pkt TYPE c LENGTH 4 VALUE '0001'.
-
-    CLASS-METHODS get_request_uri
-      IMPORTING
-        iv_url        TYPE string
-        iv_service    TYPE string
-      RETURNING
-        VALUE(rv_uri) TYPE string
-      RAISING
-        zcx_abapgit_exception.
-
     CLASS-METHODS send_command
       IMPORTING
         iv_url             TYPE string
-        iv_service         TYPE string
         iv_command         TYPE string
         it_arguments       TYPE string_table OPTIONAL
       RETURNING
@@ -56,96 +37,57 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
   METHOD decode_pack.
 
     DATA lv_xstring TYPE xstring.
-    DATA lv_contents  TYPE xstring.
-    DATA lv_pack      TYPE xstring.
-    DATA lv_pktlen    TYPE i.
-    DATA lv_hex4      TYPE xstring.
+    DATA lv_pack    TYPE xstring.
 
     lv_xstring = iv_xstring.
 
-* The data transfer of the packfile is always multiplexed, using the same semantics of the
-* side-band-64k capability from protocol version 1
-    WHILE xstrlen( lv_xstring ) > 0.
-      lv_hex4 = lv_xstring(4).
-      lv_pktlen = zcl_abapgit_git_utils=>length_utf8_hex( lv_hex4 ).
-      IF lv_pktlen = 0.
-        EXIT.
-      ELSEIF lv_pktlen = 1.
-* its a delimiter package
-        lv_xstring = lv_xstring+4.
-        CONTINUE.
-      ENDIF.
-      lv_contents = lv_xstring(lv_pktlen).
-      IF lv_contents+4(1) = '01'.
-        CONCATENATE lv_pack lv_contents+5 INTO lv_pack IN BYTE MODE.
-      ENDIF.
-      lv_xstring = lv_xstring+lv_pktlen.
-    ENDWHILE.
+    zcl_abapgit_git_transport=>parse(
+      IMPORTING
+        ev_pack = lv_pack
+      CHANGING
+        cv_data = lv_xstring ).
+
+    IF lv_pack IS INITIAL.
+      zcx_abapgit_exception=>raise( 'Response could not be parsed - empty pack returned.' ).
+    ENDIF.
 
     rt_objects = zcl_abapgit_git_pack=>decode( lv_pack ).
 
   ENDMETHOD.
 
 
-  METHOD get_request_uri.
-    rv_uri = zcl_abapgit_url=>path_name( iv_url ) && |/info/refs?service=git-{ iv_service }-pack|.
-  ENDMETHOD.
-
-
   METHOD send_command.
 
-    CONSTANTS lc_content_regex TYPE string VALUE '^[0-9a-f]{4}#'.
+    DATA lo_client  TYPE REF TO zcl_abapgit_http_client.
+    DATA ls_v2_caps TYPE zcl_abapgit_git_transport=>ty_v2_capabilities.
+    DATA lv_closed  TYPE abap_bool.
+    DATA lx_error   TYPE REF TO zcx_abapgit_exception.
 
-    DATA lo_client   TYPE REF TO zcl_abapgit_http_client.
-    DATA lv_cmd_pkt  TYPE string.
-    DATA lt_headers  TYPE zcl_abapgit_http=>ty_headers.
-    DATA ls_header   LIKE LINE OF lt_headers.
-    DATA lv_argument TYPE string.
+    zcl_abapgit_git_transport=>discover_upload_pack(
+      EXPORTING
+        iv_url     = iv_url
+      IMPORTING
+        eo_client  = lo_client
+        es_v2_caps = ls_v2_caps ).
 
+    TRY.
+        IF ls_v2_caps-supported = abap_false.
+          zcx_abapgit_exception=>raise( 'Git protocol v2 is not supported by the server' ).
+        ENDIF.
 
-    ls_header-key   = 'Git-Protocol'.
-    ls_header-value = 'version=2'.
-    APPEND ls_header TO lt_headers.
-    ls_header-key   = '~request_uri'.
-    ls_header-value = get_request_uri( iv_url     = iv_url
-                                       iv_service = iv_service ).
-    APPEND ls_header TO lt_headers.
-
-    lo_client = zcl_abapgit_http=>create_by_url(
-      iv_url     = iv_url
-      it_headers = lt_headers ).
-
-    lo_client->check_smart_response(
-      iv_expected_content_type = |application/x-git-{ iv_service }-pack-advertisement|
-      iv_content_regex         = lc_content_regex ).
-
-    lv_cmd_pkt = zcl_abapgit_git_utils=>pkt_string( |command={ iv_command }\n| )
-      && zcl_abapgit_git_utils=>pkt_string( |agent={ zcl_abapgit_http=>get_agent( ) }\n| ).
-    IF lines( it_arguments ) > 0.
-      lv_cmd_pkt = lv_cmd_pkt && c_delim_pkt.
-      LOOP AT it_arguments INTO lv_argument.
-        lv_cmd_pkt = lv_cmd_pkt && zcl_abapgit_git_utils=>pkt_string( lv_argument ).
-      ENDLOOP.
-    ENDIF.
-    lv_cmd_pkt = lv_cmd_pkt && c_flush_pkt.
-
-    lo_client->set_header(
-      iv_key   = '~request_uri'
-      iv_value = zcl_abapgit_url=>path_name( iv_url ) && |/git-{ iv_service }-pack| ).
-
-    lo_client->set_header(
-      iv_key   = '~request_method'
-      iv_value = 'POST' ).
-
-    lo_client->set_header(
-      iv_key   = 'Content-Type'
-      iv_value = |application/x-git-{ iv_service }-pack-request| ).
-
-    lo_client->set_header(
-      iv_key   = 'Accept'
-      iv_value = |application/x-git-{ iv_service }-pack-result| ).
-
-    rv_response = lo_client->send_receive_close( zcl_abapgit_convert=>string_to_xstring_utf8( lv_cmd_pkt ) ).
+        rv_response = zcl_abapgit_git_transport=>send_v2_command(
+          io_client    = lo_client
+          iv_url       = iv_url
+          iv_command   = iv_command
+          it_arguments = it_arguments
+          iv_close     = abap_true ).
+        lv_closed = abap_true.
+      CATCH zcx_abapgit_exception INTO lx_error.
+        IF lv_closed = abap_false AND lo_client IS BOUND.
+          lo_client->close( ).
+        ENDIF.
+        RAISE EXCEPTION lx_error.
+    ENDTRY.
 
   ENDMETHOD.
 
@@ -174,7 +116,6 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
 
     lv_xstring = send_command(
       iv_url       = iv_url
-      iv_service   = c_service-upload
       iv_command   = |fetch|
       it_arguments = lt_arguments ).
 
@@ -201,7 +142,6 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
 
     lv_xstring = send_command(
       iv_url       = iv_url
-      iv_service   = c_service-upload
       iv_command   = |fetch|
       it_arguments = lt_arguments ).
 
@@ -236,7 +176,6 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
 
     lv_xstring = send_command(
       iv_url       = iv_url
-      iv_service   = c_service-upload
       iv_command   = |fetch|
       it_arguments = lt_arguments ).
 
@@ -249,8 +188,9 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
     DATA lv_xstring   TYPE xstring.
     DATA lt_arguments TYPE string_table.
     DATA lv_argument  TYPE string.
-    DATA lv_data      TYPE string.
 
+    APPEND 'peel' TO lt_arguments.
+    APPEND 'symrefs' TO lt_arguments.
     IF iv_prefix IS NOT INITIAL.
       lv_argument = |ref-prefix { iv_prefix }|.
       APPEND lv_argument TO lt_arguments.
@@ -258,16 +198,12 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
 
     lv_xstring = send_command(
       iv_url       = iv_url
-      iv_service   = c_service-upload
       iv_command   = |ls-refs|
       it_arguments = lt_arguments ).
 
-    " add dummy packet so the v1 branch parsing can be reused
-    lv_data = |0004\n{ zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_xstring ) }|.
-
     CREATE OBJECT ro_list TYPE zcl_abapgit_git_branch_list
       EXPORTING
-        iv_data = lv_data.
+        iv_data_v2 = lv_xstring.
 
   ENDMETHOD.
 
@@ -312,7 +248,6 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
 
     lv_xstring = send_command(
       iv_url       = iv_url
-      iv_service   = c_service-upload
       iv_command   = |fetch|
       it_arguments = lt_arguments ).
 
