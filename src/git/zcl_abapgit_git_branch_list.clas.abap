@@ -7,8 +7,9 @@ CLASS zcl_abapgit_git_branch_list DEFINITION
 
     METHODS constructor
       IMPORTING
-        !iv_data    TYPE string OPTIONAL
-        !iv_data_v2 TYPE xstring OPTIONAL
+        !iv_data           TYPE string OPTIONAL
+        !iv_data_v2        TYPE xstring OPTIONAL
+        !iv_head_requested TYPE abap_bool DEFAULT abap_false
       RAISING
         zcx_abapgit_exception .
 
@@ -43,10 +44,11 @@ CLASS zcl_abapgit_git_branch_list DEFINITION
         zcx_abapgit_exception .
     CLASS-METHODS parse_branch_list_v2
       IMPORTING
-        !iv_data        TYPE xstring
+        !iv_data           TYPE xstring
+        !iv_head_requested TYPE abap_bool DEFAULT abap_false
       EXPORTING
-        !et_list        TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt
-        !ev_head_symref TYPE string
+        !et_list           TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt
+        !ev_head_symref    TYPE string
       RAISING
         zcx_abapgit_exception .
     CLASS-METHODS parse_head_params
@@ -66,7 +68,8 @@ CLASS zcl_abapgit_git_branch_list IMPLEMENTATION.
     IF iv_data_v2 IS SUPPLIED.
       parse_branch_list_v2(
         EXPORTING
-          iv_data        = iv_data_v2
+          iv_data           = iv_data_v2
+          iv_head_requested = iv_head_requested
         IMPORTING
           et_list        = mt_branches
           ev_head_symref = mv_head_symref ).
@@ -335,7 +338,9 @@ CLASS zcl_abapgit_git_branch_list IMPLEMENTATION.
       ENDIF.
     ENDWHILE.
 
-    IF ev_head_symref IS INITIAL.
+    " Like the v1 parser, use the first branch if the server sent no HEAD (#4703), but only if HEAD was
+    " requested. A list for other prefixes, e.g. only refs/heads/, must not mark any branch as head
+    IF ev_head_symref IS INITIAL AND iv_head_requested = abap_true.
       READ TABLE et_list ASSIGNING <ls_branch> INDEX 1.
       IF sy-subrc = 0 AND <ls_branch>-name CS zif_abapgit_git_definitions=>c_git_branch-heads_prefix.
         ev_head_symref = <ls_branch>-name.

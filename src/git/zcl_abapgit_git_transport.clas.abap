@@ -72,6 +72,8 @@ CLASS zcl_abapgit_git_transport DEFINITION
     CONSTANTS c_protocol_header TYPE string VALUE 'Git-Protocol' ##NO_TEXT.
     CONSTANTS c_protocol_v2     TYPE string VALUE 'version=2' ##NO_TEXT.
     CONSTANTS c_flush_pkt       TYPE c LENGTH 4 VALUE '0000' ##NO_TEXT.
+    " With protocol v2, git http-backend leaves out the '# service=' pkt-line and starts with 'version 2'
+    CONSTANTS c_advertisement_regex TYPE string VALUE '^[0-9a-f]{4}(#|version 2)' ##NO_TEXT.
     CONSTANTS c_delim_pkt       TYPE c LENGTH 4 VALUE '0001' ##NO_TEXT.
 
     CLASS-METHODS get_request_uri
@@ -96,6 +98,16 @@ CLASS zcl_abapgit_git_transport DEFINITION
         !iv_string TYPE string
       RAISING
         zcx_abapgit_exception .
+    CLASS-METHODS request_advertisement
+      IMPORTING
+        !iv_url          TYPE string
+        !iv_v2           TYPE abap_bool
+      RETURNING
+        VALUE(ro_client) TYPE REF TO zcl_abapgit_http_client
+      RAISING
+        zcx_abapgit_exception .
+    "! Gets the upload-pack advertisement. es_v2_caps-supported is only set when the server offers
+    "! v2 with ls-refs and fetch, otherwise ev_v1_data holds a v1 advertisement
     CLASS-METHODS discover_upload_pack
       IMPORTING
         !iv_url     TYPE string
@@ -341,44 +353,69 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
 
   METHOD discover_upload_pack.
 
-    CONSTANTS lc_content_regex TYPE string VALUE '^[0-9a-f]{4}#'.
-
-    DATA: lv_data    TYPE string,
-          lt_headers TYPE zcl_abapgit_http=>ty_headers,
-          ls_header  LIKE LINE OF lt_headers,
-          lx_error   TYPE REF TO zcx_abapgit_exception.
+    DATA lv_data TYPE string.
 
     CLEAR: eo_client, es_v2_caps, ev_v1_data.
 
-    ls_header-key   = c_protocol_header.
-    ls_header-value = c_protocol_v2.
-    APPEND ls_header TO lt_headers.
+    eo_client = request_advertisement(
+      iv_url = iv_url
+      iv_v2  = abap_true ).
+    lv_data = eo_client->get_cdata( ).
+    es_v2_caps = parse_v2_capabilities( lv_data ).
+
+    IF es_v2_caps-supported = abap_true
+        AND ( es_v2_caps-ls_refs = abap_false OR es_v2_caps-fetch = abap_false ).
+      " v2 without ls-refs or fetch is not usable. Ask again without the Git-Protocol header to get
+      " a v1 advertisement, on a new client, so that the following POST is not sent as v2 either
+      eo_client->close( ).
+      CLEAR: eo_client, es_v2_caps.
+      eo_client = request_advertisement(
+        iv_url = iv_url
+        iv_v2  = abap_false ).
+      lv_data = eo_client->get_cdata( ).
+      IF parse_v2_capabilities( lv_data )-supported = abap_true.
+        eo_client->close( ).
+        CLEAR eo_client.
+        zcx_abapgit_exception=>raise( 'Git server offers protocol v2 only, without ls-refs or fetch' ).
+      ENDIF.
+    ENDIF.
+
+    IF es_v2_caps-supported = abap_false.
+      ev_v1_data = lv_data.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD request_advertisement.
+
+    DATA: lt_headers TYPE zcl_abapgit_http=>ty_headers,
+          ls_header  LIKE LINE OF lt_headers,
+          lx_error   TYPE REF TO zcx_abapgit_exception.
+
+    IF iv_v2 = abap_true.
+      ls_header-key   = c_protocol_header.
+      ls_header-value = c_protocol_v2.
+      APPEND ls_header TO lt_headers.
+    ENDIF.
 
     ls_header-key   = '~request_uri'.
     ls_header-value = get_request_uri( iv_url     = iv_url
                                        iv_service = c_service-upload ).
     APPEND ls_header TO lt_headers.
 
-    eo_client = zcl_abapgit_http=>create_by_url(
+    ro_client = zcl_abapgit_http=>create_by_url(
       iv_url     = iv_url
       it_headers = lt_headers ).
 
     TRY.
-        eo_client->check_smart_response(
+        ro_client->check_smart_response(
           iv_expected_content_type = |application/x-git-{ c_service-upload }-pack-advertisement|
-          iv_content_regex         = lc_content_regex ).
+          iv_content_regex         = c_advertisement_regex ).
       CATCH zcx_abapgit_exception INTO lx_error.
-        eo_client->close( ).
-        CLEAR eo_client.
+        ro_client->close( ).
         RAISE EXCEPTION lx_error.
     ENDTRY.
-
-    lv_data = eo_client->get_cdata( ).
-    es_v2_caps = parse_v2_capabilities( lv_data ).
-
-    IF es_v2_caps-supported = abap_false.
-      ev_v1_data = lv_data.
-    ENDIF.
 
   ENDMETHOD.
 
@@ -409,10 +446,11 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
 
   METHOD ls_refs_v2.
 
-    DATA: lt_arguments TYPE string_table,
-          lv_prefix    TYPE string,
-          lv_arg       TYPE string,
-          lv_response  TYPE xstring.
+    DATA: lt_arguments      TYPE string_table,
+          lv_prefix         TYPE string,
+          lv_arg            TYPE string,
+          lv_response       TYPE xstring,
+          lv_head_requested TYPE abap_bool.
 
     APPEND 'peel' TO lt_arguments.
     APPEND 'symrefs' TO lt_arguments.
@@ -431,9 +469,16 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
       it_arguments = lt_arguments
       iv_close     = iv_close ).
 
+    " Without ref-prefix arguments the server lists all refs, HEAD included
+    READ TABLE it_prefixes TRANSPORTING NO FIELDS WITH KEY table_line = zif_abapgit_git_definitions=>c_head_name.
+    IF sy-subrc = 0 OR lines( it_prefixes ) = 0.
+      lv_head_requested = abap_true.
+    ENDIF.
+
     CREATE OBJECT ri_branch_list TYPE zcl_abapgit_git_branch_list
       EXPORTING
-        iv_data_v2 = lv_response.
+        iv_data_v2        = lv_response
+        iv_head_requested = lv_head_requested.
 
   ENDMETHOD.
 
@@ -558,17 +603,15 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    " Skip first smart-HTTP service pkt-line (e.g. '001e# service=git-upload-pack\n')
+    " Skip the smart-HTTP service pkt-line (e.g. '001e# service=git-upload-pack\n') and its flush-pkt.
+    " git http-backend sends neither with protocol v2 and starts directly with 'version 2'
     lv_hex4 = iv_data(4).
     lv_len = parse_hex4( lv_hex4 ).
-    IF lv_len < 4 OR lv_len > lv_total.
-      RETURN.
-    ENDIF.
-    lv_offset = lv_len.
-
-    " Skip flush-pkt (0000) separating service header from capability advertisement
-    IF lv_total - lv_offset >= 4 AND iv_data+lv_offset(4) = c_flush_pkt.
-      lv_offset = lv_offset + 4.
+    IF lv_len > 4 AND lv_len <= lv_total AND iv_data+4(1) = '#'.
+      lv_offset = lv_len.
+      IF lv_total - lv_offset >= 4 AND iv_data+lv_offset(4) = c_flush_pkt.
+        lv_offset = lv_offset + 4.
+      ENDIF.
     ENDIF.
 
     " Next pkt-line must be 'version 2' (with or without trailing LF)
@@ -801,9 +844,7 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
         ev_v1_data = lv_v1_data ).
 
     TRY.
-        IF ls_v2_caps-supported = abap_true
-            AND ls_v2_caps-ls_refs = abap_true
-            AND ls_v2_caps-fetch = abap_true.
+        IF ls_v2_caps-supported = abap_true.
 
           IF it_branches IS INITIAL OR ev_branch IS SUPPLIED.
             APPEND iv_branch_name TO lt_prefixes.
@@ -888,7 +929,7 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
         es_v2_caps = ls_v2_caps ).
 
     TRY.
-        IF ls_v2_caps-supported = abap_true AND ls_v2_caps-fetch = abap_true.
+        IF ls_v2_caps-supported = abap_true.
           et_objects = upload_pack_v2(
             io_client       = lo_client
             iv_url          = iv_url
@@ -986,7 +1027,7 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
         ev_v1_data = lv_v1_data ).
 
     TRY.
-        IF ls_v2_caps-supported = abap_true AND ls_v2_caps-ls_refs = abap_true.
+        IF ls_v2_caps-supported = abap_true.
           lt_prefixes = it_prefixes.
           IF iv_prefix IS NOT INITIAL.
             APPEND iv_prefix TO lt_prefixes.

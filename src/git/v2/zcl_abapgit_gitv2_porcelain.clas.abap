@@ -185,9 +185,10 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
 
 
   METHOD zif_abapgit_gitv2_porcelain~list_branches.
-    DATA lv_xstring   TYPE xstring.
-    DATA lt_arguments TYPE string_table.
-    DATA lv_argument  TYPE string.
+    DATA lv_xstring        TYPE xstring.
+    DATA lt_arguments      TYPE string_table.
+    DATA lv_argument       TYPE string.
+    DATA lv_head_requested TYPE abap_bool.
 
     APPEND 'peel' TO lt_arguments.
     APPEND 'symrefs' TO lt_arguments.
@@ -201,9 +202,14 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
       iv_command   = |ls-refs|
       it_arguments = lt_arguments ).
 
+    IF iv_prefix IS INITIAL OR iv_prefix = zif_abapgit_git_definitions=>c_head_name.
+      lv_head_requested = abap_true.
+    ENDIF.
+
     CREATE OBJECT ro_list TYPE zcl_abapgit_git_branch_list
       EXPORTING
-        iv_data_v2 = lv_xstring.
+        iv_data_v2        = lv_xstring
+        iv_head_requested = lv_head_requested.
 
   ENDMETHOD.
 

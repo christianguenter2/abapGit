@@ -16,6 +16,8 @@ CLASS ltcl_git_transport DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHO
       parse_v2_caps_github FOR TESTING RAISING cx_static_check,
       parse_v2_caps_minimal FOR TESTING RAISING cx_static_check,
       parse_v2_caps_v1_fallback FOR TESTING RAISING cx_static_check,
+      parse_v2_caps_http_backend FOR TESTING RAISING cx_static_check,
+      advertisement_regex FOR TESTING RAISING cx_static_check,
       parse_v2_caps_err FOR TESTING RAISING cx_static_check,
       build_v2_request_no_args FOR TESTING RAISING cx_static_check,
       build_v2_request_with_args FOR TESTING RAISING cx_static_check,
@@ -256,6 +258,61 @@ CLASS ltcl_git_transport IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = ls_caps-supported
       exp = abap_false ).
+
+  ENDMETHOD.
+
+  METHOD parse_v2_caps_http_backend.
+
+    " git http-backend sends no '# service=' pkt-line and no flush-pkt with protocol v2
+    DATA: lv_data TYPE string,
+          ls_caps TYPE zcl_abapgit_git_transport=>ty_v2_capabilities.
+
+    lv_data = zcl_abapgit_git_utils=>pkt_string( |version 2{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |agent=git/2.56.1-Linux{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |ls-refs=unborn{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |fetch=shallow wait-for-done{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |server-option{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |object-format=sha1{ cl_abap_char_utilities=>newline }| )
+      && '0000'.
+
+    ls_caps = zcl_abapgit_git_transport=>parse_v2_capabilities( lv_data ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-supported
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-ls_refs
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-fetch
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-fetch_shallow
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-fetch_filter
+      exp = abap_false ).
+
+  ENDMETHOD.
+
+  METHOD advertisement_regex.
+
+    DATA lv_data TYPE string.
+
+    " v1 and v2 with service pkt-line (GitHub)
+    lv_data = |001e# service=git-upload-pack{ cl_abap_char_utilities=>newline }0000|.
+    FIND REGEX zcl_abapgit_git_transport=>c_advertisement_regex IN lv_data ##REGEX_POSIX.
+    cl_abap_unit_assert=>assert_subrc( exp = 0 ).
+
+    " v2 from git http-backend
+    lv_data = |000eversion 2{ cl_abap_char_utilities=>newline }0013ls-refs=unborn|.
+    FIND REGEX zcl_abapgit_git_transport=>c_advertisement_regex IN lv_data ##REGEX_POSIX.
+    cl_abap_unit_assert=>assert_subrc( exp = 0 ).
+
+    " HTML login page
+    lv_data = |<html><body>Login</body></html>|.
+    FIND REGEX zcl_abapgit_git_transport=>c_advertisement_regex IN lv_data ##REGEX_POSIX.
+    cl_abap_unit_assert=>assert_subrc( exp = 4 ).
 
   ENDMETHOD.
 

@@ -25,6 +25,7 @@ CLASS ltcl_parse DEFINITION FOR TESTING
       parse_v2_unborn FOR TESTING RAISING cx_static_check,
       parse_v2_err FOR TESTING RAISING cx_static_check,
       parse_v2_missing_head FOR TESTING RAISING cx_static_check,
+      parse_v2_prefix_without_head FOR TESTING RAISING cx_static_check,
       parse_v2_utf8_ref_name FOR TESTING RAISING cx_static_check.
 
     DATA: mt_data TYPE STANDARD TABLE OF string WITH DEFAULT KEY.
@@ -345,9 +346,11 @@ CLASS ltcl_parse IMPLEMENTATION.
       && '0000'.
     lv_xstr = zcl_abapgit_convert=>string_to_xstring_utf8( lv_pkt ).
 
+    " HEAD requested, but the server sent none (#4703)
     CREATE OBJECT lo_list
       EXPORTING
-        iv_data_v2 = lv_xstr.
+        iv_data_v2        = lv_xstr
+        iv_head_requested = abap_true.
 
     cl_abap_unit_assert=>assert_equals(
       act = lo_list->zif_abapgit_git_branch_list~get_head_symref( )
@@ -357,6 +360,40 @@ CLASS ltcl_parse IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = ls_branch-is_head
       exp = abap_true ).
+
+  ENDMETHOD.
+
+  METHOD parse_v2_prefix_without_head.
+
+    " ls-refs with only 'ref-prefix refs/heads/': no branch is head, not even the first one
+    CONSTANTS lc_sha1 TYPE zif_abapgit_git_definitions=>ty_sha1 VALUE 'df564dcfcec1eef3af0af19c99d55cacd92b6458'.
+    CONSTANTS lc_sha2 TYPE zif_abapgit_git_definitions=>ty_sha1 VALUE '5165a4cb833396d224b25ba4c4deddaca3ef3500'.
+
+    DATA: lv_pkt    TYPE string,
+          lv_xstr   TYPE xstring,
+          lo_list   TYPE REF TO zcl_abapgit_git_branch_list,
+          ls_branch TYPE zif_abapgit_git_definitions=>ty_git_branch.
+
+    lv_pkt = zcl_abapgit_git_utils=>pkt_string( |{ lc_sha1 } refs/heads/abc-feature{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |{ lc_sha2 } refs/heads/main{ cl_abap_char_utilities=>newline }| )
+      && '0000'.
+    lv_xstr = zcl_abapgit_convert=>string_to_xstring_utf8( lv_pkt ).
+
+    CREATE OBJECT lo_list
+      EXPORTING
+        iv_data_v2 = lv_xstr.
+
+    cl_abap_unit_assert=>assert_initial( lo_list->zif_abapgit_git_branch_list~get_head_symref( ) ).
+
+    ls_branch = lo_list->zif_abapgit_git_branch_list~find_by_name( 'refs/heads/abc-feature' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_branch-is_head
+      exp = abap_false ).
+
+    ls_branch = lo_list->zif_abapgit_git_branch_list~find_by_name( 'refs/heads/main' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_branch-is_head
+      exp = abap_false ).
 
   ENDMETHOD.
 
