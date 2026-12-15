@@ -427,9 +427,13 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
       READ TABLE gt_v2_cache ASSIGNING <ls_cache> WITH TABLE KEY url = iv_url.
       IF sy-subrc = 0.
         <ls_cache>-caps = es_v2_caps.
+        IF eo_client->is_digest( ) = abap_true.
+          <ls_cache>-no_direct = abap_true.
+        ENDIF.
       ELSE.
-        ls_cache-url  = iv_url.
-        ls_cache-caps = es_v2_caps.
+        ls_cache-url       = iv_url.
+        ls_cache-caps      = es_v2_caps.
+        ls_cache-no_direct = eo_client->is_digest( ).
         INSERT ls_cache INTO TABLE gt_v2_cache.
       ENDIF.
     ENDIF.
@@ -819,10 +823,14 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
       iv_key   = c_protocol_header
       iv_value = c_protocol_v2 ).
 
+    rv_data = io_client->send_receive_data( iv_request ).
+
+    io_client->check_smart_response(
+      iv_expected_content_type = |application/x-git-{ c_service-upload }-pack-result|
+      iv_content_regex         = '' ).
+
     IF iv_close = abap_true.
-      rv_data = io_client->send_receive_close( iv_request ).
-    ELSE.
-      rv_data = io_client->send_receive_data( iv_request ).
+      io_client->close( ).
     ENDIF.
 
   ENDMETHOD.

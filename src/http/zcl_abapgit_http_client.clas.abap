@@ -37,6 +37,10 @@ CLASS zcl_abapgit_http_client DEFINITION PUBLIC CREATE PUBLIC.
         iv_value TYPE string
       RAISING
         zcx_abapgit_exception.
+    "! True when digest authentication is active on this client
+    METHODS is_digest
+      RETURNING
+        VALUE(rv_digest) TYPE abap_bool.
     "! True once a request was sent, false for a client from create_by_url( iv_send = abap_false )
     METHODS is_request_sent
       RETURNING
@@ -50,7 +54,8 @@ CLASS zcl_abapgit_http_client DEFINITION PUBLIC CREATE PUBLIC.
   PRIVATE SECTION.
     DATA: mi_client TYPE REF TO if_http_client,
           mo_digest TYPE REF TO zcl_abapgit_http_digest,
-          mv_sent   TYPE abap_bool.
+          mv_sent   TYPE abap_bool,
+          mv_closed TYPE abap_bool.
 
 ENDCLASS.
 
@@ -122,7 +127,13 @@ CLASS zcl_abapgit_http_client IMPLEMENTATION.
 
 
   METHOD close.
-    mi_client->close( ).
+    IF mv_closed = abap_true.
+      RETURN.
+    ENDIF.
+    mv_closed = abap_true.
+    IF mi_client IS BOUND.
+      mi_client->close( ).
+    ENDIF.
   ENDMETHOD.
 
 
@@ -136,15 +147,22 @@ CLASS zcl_abapgit_http_client IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD is_digest.
+    rv_digest = boolc( mo_digest IS BOUND ).
+  ENDMETHOD.
+
+
   METHOD is_request_sent.
     rv_sent = mv_sent.
   ENDMETHOD.
 
 
   METHOD take_over.
+    close( ).
     mi_client = io_client->mi_client.
     mo_digest = io_client->mo_digest.
     mv_sent   = io_client->mv_sent.
+    mv_closed = io_client->mv_closed.
   ENDMETHOD.
 
 
@@ -196,7 +214,7 @@ CLASS zcl_abapgit_http_client IMPLEMENTATION.
   METHOD send_receive_close.
 
     rv_data = send_receive_data( iv_data ).
-    mi_client->close( ).
+    close( ).
 
   ENDMETHOD.
 
