@@ -221,6 +221,14 @@ CLASS zcl_abapgit_repo_online IMPLEMENTATION.
         CATCH zcx_abapgit_exception INTO lx_error.
           " branch does not exist, fallback to head
           lv_head = li_branch_list->get_head_symref( ).
+          IF lv_head IS INITIAL.
+            CLEAR lt_prefixes.
+            APPEND zif_abapgit_git_definitions=>c_head_name TO lt_prefixes.
+            APPEND zif_abapgit_git_definitions=>c_git_branch-heads_prefix TO lt_prefixes.
+            lv_head = zcl_abapgit_git_factory=>get_git_transport( )->branches(
+              iv_url      = get_url( )
+              it_prefixes = lt_prefixes )->get_head_symref( ).
+          ENDIF.
           lv_msg = |{ lx_error->get_text( ) }. Switched to { zcl_abapgit_git_branch_utils=>get_display_name( lv_head ) }|.
           MESSAGE lv_msg TYPE 'S'.
           select_branch( lv_head ).

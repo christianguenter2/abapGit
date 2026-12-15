@@ -727,7 +727,8 @@ CLASS zcl_abapgit_gui_page_sett_remo IMPLEMENTATION.
 
     DATA: lv_offline_new TYPE abap_bool,
           lv_url         TYPE ty_remote_settings-url,
-          lv_branch      TYPE ty_remote_settings-branch.
+          lv_branch      TYPE ty_remote_settings-branch,
+          lt_prefixes    TYPE string_table.
 
     lv_offline_new = boolc( mo_form_data->get( c_id-offline ) = abap_false ).
     mo_form_data->set(
@@ -761,10 +762,12 @@ CLASS zcl_abapgit_gui_page_sett_remo IMPLEMENTATION.
               iv_val = zif_abapgit_git_definitions=>c_head_types-branch ).
 
             IF lv_url CP 'http*'.
+              APPEND zif_abapgit_git_definitions=>c_head_name TO lt_prefixes.
+              APPEND zif_abapgit_git_definitions=>c_git_branch-heads_prefix TO lt_prefixes.
               lv_branch = zcl_abapgit_git_factory=>get_git_transport(
                 )->branches(
-                  iv_url    = lv_url
-                  iv_prefix = zif_abapgit_git_definitions=>c_head_name
+                  iv_url      = lv_url
+                  it_prefixes = lt_prefixes
                 )->get_head_symref( ).
               mo_form_data->set(
                 iv_key = c_id-branch

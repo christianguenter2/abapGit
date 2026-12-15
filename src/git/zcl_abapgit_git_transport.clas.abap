@@ -188,7 +188,9 @@ CLASS zcl_abapgit_git_transport DEFINITION
       IMPORTING
         !iv_data       TYPE string
       RETURNING
-        VALUE(rs_caps) TYPE ty_v2_capabilities .
+        VALUE(rs_caps) TYPE ty_v2_capabilities
+      RAISING
+        zcx_abapgit_exception .
     CLASS-METHODS send_v2_command
       IMPORTING
         !io_client         TYPE REF TO zcl_abapgit_http_client
@@ -240,28 +242,6 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD build_v2_request.
-
-    DATA: lv_pkt      TYPE string,
-          lv_argument TYPE string.
-
-    lv_pkt = zcl_abapgit_git_utils=>pkt_string( |command={ iv_command }{ cl_abap_char_utilities=>newline }| )
-      && zcl_abapgit_git_utils=>pkt_string( |agent={ zcl_abapgit_http=>get_agent( ) }{ cl_abap_char_utilities=>newline }| ).
-
-    IF lines( it_arguments ) > 0.
-      lv_pkt = lv_pkt && c_delim_pkt.
-      LOOP AT it_arguments INTO lv_argument.
-        lv_pkt = lv_pkt && zcl_abapgit_git_utils=>pkt_string( lv_argument && cl_abap_char_utilities=>newline ).
-      ENDLOOP.
-    ENDIF.
-
-    lv_pkt = lv_pkt && c_flush_pkt.
-
-    rv_data = zcl_abapgit_convert=>string_to_xstring_utf8( lv_pkt ).
-
-  ENDMETHOD.
-
-
   METHOD branch_list.
 
     CONSTANTS lc_content_regex TYPE string VALUE '^[0-9a-f]{4}#'.
@@ -293,6 +273,28 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
     CREATE OBJECT ei_branch_list TYPE zcl_abapgit_git_branch_list
       EXPORTING
         iv_data = lv_data.
+
+  ENDMETHOD.
+
+
+  METHOD build_v2_request.
+
+    DATA: lv_pkt      TYPE string,
+          lv_argument TYPE string.
+
+    lv_pkt = zcl_abapgit_git_utils=>pkt_string( |command={ iv_command }{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |agent={ zcl_abapgit_http=>get_agent( ) }{ cl_abap_char_utilities=>newline }| ).
+
+    IF lines( it_arguments ) > 0.
+      lv_pkt = lv_pkt && c_delim_pkt.
+      LOOP AT it_arguments INTO lv_argument.
+        lv_pkt = lv_pkt && zcl_abapgit_git_utils=>pkt_string( lv_argument && cl_abap_char_utilities=>newline ).
+      ENDLOOP.
+    ENDIF.
+
+    lv_pkt = lv_pkt && c_flush_pkt.
+
+    rv_data = zcl_abapgit_convert=>string_to_xstring_utf8( lv_pkt ).
 
   ENDMETHOD.
 
@@ -437,53 +439,6 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
         INSERT ls_cache INTO TABLE gt_v2_cache.
       ENDIF.
     ENDIF.
-
-  ENDMETHOD.
-
-
-  METHOD v2_direct_failed.
-
-    FIELD-SYMBOLS <ls_cache> TYPE ty_v2_cache.
-
-    " Keep the entry, but never skip the GET again for this URL, e.g. with digest authentication,
-    " which needs the challenge of the GET
-    READ TABLE gt_v2_cache ASSIGNING <ls_cache> WITH TABLE KEY url = iv_url.
-    IF sy-subrc = 0.
-      <ls_cache>-no_direct = abap_true.
-    ENDIF.
-
-  ENDMETHOD.
-
-
-  METHOD request_advertisement.
-
-    DATA: lt_headers TYPE zcl_abapgit_http=>ty_headers,
-          ls_header  LIKE LINE OF lt_headers,
-          lx_error   TYPE REF TO zcx_abapgit_exception.
-
-    IF iv_v2 = abap_true.
-      ls_header-key   = c_protocol_header.
-      ls_header-value = c_protocol_v2.
-      APPEND ls_header TO lt_headers.
-    ENDIF.
-
-    ls_header-key   = '~request_uri'.
-    ls_header-value = get_request_uri( iv_url     = iv_url
-                                       iv_service = c_service-upload ).
-    APPEND ls_header TO lt_headers.
-
-    ro_client = zcl_abapgit_http=>create_by_url(
-      iv_url     = iv_url
-      it_headers = lt_headers ).
-
-    TRY.
-        ro_client->check_smart_response(
-          iv_expected_content_type = |application/x-git-{ c_service-upload }-pack-advertisement|
-          iv_content_regex         = c_advertisement_regex ).
-      CATCH zcx_abapgit_exception INTO lx_error.
-        ro_client->close( ).
-        RAISE EXCEPTION lx_error.
-    ENDTRY.
 
   ENDMETHOD.
 
@@ -656,12 +611,18 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
 
   METHOD parse_v2_capabilities.
 
-    DATA: lv_total       TYPE i,
+    CONSTANTS lc_hash_byte TYPE x LENGTH 1 VALUE '23'.       " '#'
+    CONSTANTS lc_flush_hex TYPE x LENGTH 4 VALUE '30303030'. " '0000'
+
+    DATA: lv_data        TYPE xstring,
+          lv_total       TYPE i,
           lv_offset      TYPE i,
           lv_len         TYPE i,
-          lv_hex4        TYPE c LENGTH 4,
+          lv_hex4_x      TYPE xstring,
+          lv_hex4        TYPE string,
           lv_payload_off TYPE i,
           lv_payload_len TYPE i,
+          lv_payload     TYPE xstring,
           lv_line        TYPE string,
           lv_line_len    TYPE i,
           lv_last_off    TYPE i,
@@ -670,18 +631,20 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
           lt_tokens      TYPE string_table,
           lv_token       TYPE string.
 
-    lv_total = strlen( iv_data ).
+    lv_data = zcl_abapgit_convert=>string_to_xstring_utf8( iv_data ).
+    lv_total = xstrlen( lv_data ).
     IF lv_total < 4.
       RETURN.
     ENDIF.
 
     " Skip the smart-HTTP service pkt-line (e.g. '001e# service=git-upload-pack\n') and its flush-pkt.
     " git http-backend sends neither with protocol v2 and starts directly with 'version 2'
-    lv_hex4 = iv_data(4).
+    lv_hex4_x = lv_data(4).
+    lv_hex4 = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_hex4_x ).
     lv_len = parse_hex4( lv_hex4 ).
-    IF lv_len > 4 AND lv_len <= lv_total AND iv_data+4(1) = '#'.
+    IF lv_len > 4 AND lv_len <= lv_total AND lv_data+4(1) = lc_hash_byte.
       lv_offset = lv_len.
-      IF lv_total - lv_offset >= 4 AND iv_data+lv_offset(4) = c_flush_pkt.
+      IF lv_total - lv_offset >= 4 AND lv_data+lv_offset(4) = lc_flush_hex.
         lv_offset = lv_offset + 4.
       ENDIF.
     ENDIF.
@@ -691,7 +654,8 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    lv_hex4 = iv_data+lv_offset(4).
+    lv_hex4_x = lv_data+lv_offset(4).
+    lv_hex4 = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_hex4_x ).
     lv_len = parse_hex4( lv_hex4 ).
     IF lv_len < 13 OR lv_offset + lv_len > lv_total.
       RETURN.
@@ -699,7 +663,8 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
 
     lv_payload_off = lv_offset + 4.
     lv_payload_len = lv_len - 4.
-    lv_line = iv_data+lv_payload_off(lv_payload_len).
+    lv_payload = lv_data+lv_payload_off(lv_payload_len).
+    lv_line = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_payload ).
     lv_line_len = strlen( lv_line ).
     IF lv_line_len > 0.
       lv_last_off = lv_line_len - 1.
@@ -716,7 +681,8 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
     lv_offset = lv_offset + lv_len.
 
     WHILE lv_total - lv_offset >= 4.
-      lv_hex4 = iv_data+lv_offset(4).
+      lv_hex4_x = lv_data+lv_offset(4).
+      lv_hex4 = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_hex4_x ).
       lv_len = parse_hex4( lv_hex4 ).
       IF lv_len <= 0.
         EXIT.
@@ -732,7 +698,8 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
         CONTINUE.
       ENDIF.
 
-      lv_line = iv_data+lv_payload_off(lv_payload_len).
+      lv_payload = lv_data+lv_payload_off(lv_payload_len).
+      lv_line = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_payload ).
       lv_line_len = strlen( lv_line ).
       IF lv_line_len > 0.
         lv_last_off = lv_line_len - 1.
@@ -761,6 +728,90 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
           ENDLOOP.
       ENDCASE.
     ENDWHILE.
+
+  ENDMETHOD.
+
+
+  METHOD receive_pack.
+
+    DATA: lo_client   TYPE REF TO zcl_abapgit_http_client,
+          lv_cmd_pkt  TYPE string,
+          lv_line     TYPE string,
+          lv_tmp      TYPE xstring,
+          lv_xstring  TYPE xstring,
+          lv_string   TYPE string,
+          lv_cap_list TYPE string,
+          lv_buffer   TYPE string.
+
+
+    find_branch(
+      EXPORTING
+        iv_url         = iv_url
+        iv_service     = c_service-receive
+        iv_branch_name = iv_branch_name
+      IMPORTING
+        eo_client      = lo_client ).
+
+    lo_client->set_headers(
+      iv_url     = iv_url
+      iv_service = c_service-receive ).
+
+    lv_cap_list = 'report-status'.
+
+    lv_line = iv_old &&
+              ` ` &&
+              iv_new &&
+              ` ` &&
+              iv_branch_name &&
+              zcl_abapgit_git_utils=>get_null( ) &&
+              ` ` &&
+              lv_cap_list &&
+              cl_abap_char_utilities=>newline.
+    lv_cmd_pkt = zcl_abapgit_git_utils=>pkt_string( lv_line ).
+
+    lv_buffer = lv_cmd_pkt && '0000'.
+    lv_tmp = zcl_abapgit_convert=>string_to_xstring_utf8( lv_buffer ).
+
+    CONCATENATE lv_tmp iv_pack INTO lv_xstring IN BYTE MODE.
+
+    lv_xstring = lo_client->send_receive_close( lv_xstring ).
+
+    lv_string = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_xstring ).
+
+    check_report_status( lv_string ).
+
+  ENDMETHOD.
+
+
+  METHOD request_advertisement.
+
+    DATA: lt_headers TYPE zcl_abapgit_http=>ty_headers,
+          ls_header  LIKE LINE OF lt_headers,
+          lx_error   TYPE REF TO zcx_abapgit_exception.
+
+    IF iv_v2 = abap_true.
+      ls_header-key   = c_protocol_header.
+      ls_header-value = c_protocol_v2.
+      APPEND ls_header TO lt_headers.
+    ENDIF.
+
+    ls_header-key   = '~request_uri'.
+    ls_header-value = get_request_uri( iv_url     = iv_url
+                                       iv_service = c_service-upload ).
+    APPEND ls_header TO lt_headers.
+
+    ro_client = zcl_abapgit_http=>create_by_url(
+      iv_url     = iv_url
+      it_headers = lt_headers ).
+
+    TRY.
+        ro_client->check_smart_response(
+          iv_expected_content_type = |application/x-git-{ c_service-upload }-pack-advertisement|
+          iv_content_regex         = c_advertisement_regex ).
+      CATCH zcx_abapgit_exception INTO lx_error.
+        ro_client->close( ).
+        RAISE EXCEPTION lx_error.
+    ENDTRY.
 
   ENDMETHOD.
 
@@ -832,57 +883,6 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
     IF iv_close = abap_true.
       io_client->close( ).
     ENDIF.
-
-  ENDMETHOD.
-
-
-  METHOD receive_pack.
-
-    DATA: lo_client   TYPE REF TO zcl_abapgit_http_client,
-          lv_cmd_pkt  TYPE string,
-          lv_line     TYPE string,
-          lv_tmp      TYPE xstring,
-          lv_xstring  TYPE xstring,
-          lv_string   TYPE string,
-          lv_cap_list TYPE string,
-          lv_buffer   TYPE string.
-
-
-    find_branch(
-      EXPORTING
-        iv_url         = iv_url
-        iv_service     = c_service-receive
-        iv_branch_name = iv_branch_name
-      IMPORTING
-        eo_client      = lo_client ).
-
-    lo_client->set_headers(
-      iv_url     = iv_url
-      iv_service = c_service-receive ).
-
-    lv_cap_list = 'report-status'.
-
-    lv_line = iv_old &&
-              ` ` &&
-              iv_new &&
-              ` ` &&
-              iv_branch_name &&
-              zcl_abapgit_git_utils=>get_null( ) &&
-              ` ` &&
-              lv_cap_list &&
-              cl_abap_char_utilities=>newline.
-    lv_cmd_pkt = zcl_abapgit_git_utils=>pkt_string( lv_line ).
-
-    lv_buffer = lv_cmd_pkt && '0000'.
-    lv_tmp = zcl_abapgit_convert=>string_to_xstring_utf8( lv_buffer ).
-
-    CONCATENATE lv_tmp iv_pack INTO lv_xstring IN BYTE MODE.
-
-    lv_xstring = lo_client->send_receive_close( lv_xstring ).
-
-    lv_string = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_xstring ).
-
-    check_report_status( lv_string ).
 
   ENDMETHOD.
 
@@ -965,7 +965,7 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
         IF ls_v2_caps-supported = abap_true.
 
           IF it_branches IS INITIAL OR ev_branch IS SUPPLIED.
-            APPEND iv_branch_name TO lt_prefixes.
+            APPEND zcl_abapgit_git_tag=>remove_peel( iv_branch_name ) TO lt_prefixes.
             li_branch_list = ls_refs_v2(
               io_client   = lo_client
               iv_url      = iv_url
@@ -1123,6 +1123,20 @@ CLASS zcl_abapgit_git_transport IMPLEMENTATION.
     ENDIF.
 
     rt_objects = zcl_abapgit_git_pack=>decode( lv_pack ).
+
+  ENDMETHOD.
+
+
+  METHOD v2_direct_failed.
+
+    FIELD-SYMBOLS <ls_cache> TYPE ty_v2_cache.
+
+    " Keep the entry, but never skip the GET again for this URL, e.g. with digest authentication,
+    " which needs the challenge of the GET
+    READ TABLE gt_v2_cache ASSIGNING <ls_cache> WITH TABLE KEY url = iv_url.
+    IF sy-subrc = 0.
+      <ls_cache>-no_direct = abap_true.
+    ENDIF.
 
   ENDMETHOD.
 

@@ -157,15 +157,6 @@ CLASS zcl_abapgit_http_client IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD take_over.
-    close( ).
-    mi_client = io_client->mi_client.
-    mo_digest = io_client->mo_digest.
-    mv_sent   = io_client->mv_sent.
-    mv_closed = io_client->mv_closed.
-  ENDMETHOD.
-
-
   METHOD send_receive.
 
     DATA: lv_text    TYPE string,
@@ -275,5 +266,14 @@ CLASS zcl_abapgit_http_client IMPLEMENTATION.
       mo_digest->run( mi_client ).
     ENDIF.
 
+  ENDMETHOD.
+
+
+  METHOD take_over.
+    close( ).
+    mi_client = io_client->mi_client.
+    mo_digest = io_client->mo_digest.
+    mv_sent   = io_client->mv_sent.
+    mv_closed = io_client->mv_closed.
   ENDMETHOD.
 ENDCLASS.

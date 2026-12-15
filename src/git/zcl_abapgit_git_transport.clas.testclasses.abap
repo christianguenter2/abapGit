@@ -4,7 +4,10 @@ CLASS zcl_abapgit_git_transport DEFINITION LOCAL FRIENDS ltcl_git_transport.
 CLASS ltcl_git_transport DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHORT FINAL.
 
   PRIVATE SECTION.
+    CONSTANTS c_test_cache_url TYPE string VALUE 'https://example.org/unit-test/v2-cache.git'.
+
     METHODS:
+      teardown,
       all_ok FOR TESTING RAISING cx_static_check,
       unpack_error FOR TESTING RAISING cx_static_check,
       command_error FOR TESTING RAISING cx_static_check,
@@ -17,6 +20,7 @@ CLASS ltcl_git_transport DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHO
       parse_v2_caps_minimal FOR TESTING RAISING cx_static_check,
       parse_v2_caps_v1_fallback FOR TESTING RAISING cx_static_check,
       parse_v2_caps_http_backend FOR TESTING RAISING cx_static_check,
+      parse_v2_caps_utf8 FOR TESTING RAISING cx_static_check,
       advertisement_regex FOR TESTING RAISING cx_static_check,
       v2_cache_direct_failed FOR TESTING RAISING cx_static_check,
       parse_v2_caps_err FOR TESTING RAISING cx_static_check,
@@ -27,6 +31,10 @@ CLASS ltcl_git_transport DEFINITION FOR TESTING RISK LEVEL HARMLESS DURATION SHO
 ENDCLASS.
 
 CLASS ltcl_git_transport IMPLEMENTATION.
+
+  METHOD teardown.
+    DELETE TABLE zcl_abapgit_git_transport=>gt_v2_cache WITH TABLE KEY url = c_test_cache_url.
+  ENDMETHOD.
 
   METHOD parse.
 
@@ -296,6 +304,43 @@ CLASS ltcl_git_transport IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD parse_v2_caps_utf8.
+
+    DATA: lv_umlaut_x TYPE xstring VALUE 'C3BC',
+          lv_umlaut   TYPE string,
+          lv_data     TYPE string,
+          ls_caps     TYPE zcl_abapgit_git_transport=>ty_v2_capabilities.
+
+    " Multi-byte UTF-8 character (U+00FC = 2 UTF-8 bytes, 1 UTF-16 char) in agent capability
+    lv_umlaut = zcl_abapgit_convert=>xstring_to_string_utf8_raw( lv_umlaut_x ).
+    lv_data = zcl_abapgit_git_utils=>pkt_string( |# service=git-upload-pack{ cl_abap_char_utilities=>newline }| )
+      && '0000'
+      && zcl_abapgit_git_utils=>pkt_string( |version 2{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |agent=git/2.40-m{ lv_umlaut }nchen{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |ls-refs{ cl_abap_char_utilities=>newline }| )
+      && zcl_abapgit_git_utils=>pkt_string( |fetch=shallow filter{ cl_abap_char_utilities=>newline }| )
+      && '0000'.
+
+    ls_caps = zcl_abapgit_git_transport=>parse_v2_capabilities( lv_data ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-supported
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-ls_refs
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-fetch
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-fetch_shallow
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_caps-fetch_filter
+      exp = abap_true ).
+
+  ENDMETHOD.
+
   METHOD advertisement_regex.
 
     DATA lv_data TYPE string.
@@ -319,11 +364,9 @@ CLASS ltcl_git_transport IMPLEMENTATION.
 
   METHOD v2_cache_direct_failed.
 
-    CONSTANTS lc_url TYPE string VALUE 'https://example.org/unit-test/v2-cache.git'.
-
     DATA ls_cache TYPE zcl_abapgit_git_transport=>ty_v2_cache.
 
-    ls_cache-url = lc_url.
+    ls_cache-url = c_test_cache_url.
     ls_cache-caps-supported = abap_true.
     ls_cache-caps-ls_refs = abap_true.
     ls_cache-caps-fetch = abap_true.
@@ -332,9 +375,9 @@ CLASS ltcl_git_transport IMPLEMENTATION.
     " Unknown URL: nothing happens
     zcl_abapgit_git_transport=>v2_direct_failed( 'https://example.org/unit-test/unknown.git' ).
 
-    zcl_abapgit_git_transport=>v2_direct_failed( lc_url ).
+    zcl_abapgit_git_transport=>v2_direct_failed( c_test_cache_url ).
 
-    READ TABLE zcl_abapgit_git_transport=>gt_v2_cache INTO ls_cache WITH TABLE KEY url = lc_url.
+    READ TABLE zcl_abapgit_git_transport=>gt_v2_cache INTO ls_cache WITH TABLE KEY url = c_test_cache_url.
     cl_abap_unit_assert=>assert_subrc( exp = 0 ).
     cl_abap_unit_assert=>assert_equals(
       act = ls_cache-no_direct
@@ -342,8 +385,6 @@ CLASS ltcl_git_transport IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = ls_cache-caps-supported
       exp = abap_true ).
-
-    DELETE TABLE zcl_abapgit_git_transport=>gt_v2_cache WITH TABLE KEY url = lc_url.
 
   ENDMETHOD.
 
