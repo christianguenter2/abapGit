@@ -41,7 +41,7 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
 
     lv_xstring = iv_xstring.
 
-    zcl_abapgit_git_transport=>parse(
+    zcl_abapgit_gitv2_transport=>parse_pack(
       IMPORTING
         ev_pack = lv_pack
       CHANGING
@@ -59,23 +59,23 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
   METHOD send_command.
 
     DATA lo_client  TYPE REF TO zcl_abapgit_http_client.
-    DATA ls_v2_caps TYPE zcl_abapgit_git_transport=>ty_v2_capabilities.
+    DATA ls_v2_caps TYPE zcl_abapgit_gitv2_transport=>ty_capabilities.
     DATA lv_closed  TYPE abap_bool.
     DATA lx_error   TYPE REF TO zcx_abapgit_exception.
 
-    zcl_abapgit_git_transport=>discover_upload_pack(
+    zcl_abapgit_gitv2_transport=>discover(
       EXPORTING
-        iv_url     = iv_url
+        iv_url    = iv_url
       IMPORTING
-        eo_client  = lo_client
-        es_v2_caps = ls_v2_caps ).
+        eo_client = lo_client
+        es_caps   = ls_v2_caps ).
 
     TRY.
         IF ls_v2_caps-supported = abap_false.
           zcx_abapgit_exception=>raise( 'Git protocol v2 is not supported by the server' ).
         ENDIF.
 
-        rv_response = zcl_abapgit_git_transport=>send_v2_command(
+        rv_response = zcl_abapgit_gitv2_transport=>send_command(
           io_client    = lo_client
           iv_url       = iv_url
           iv_command   = iv_command
@@ -185,31 +185,41 @@ CLASS zcl_abapgit_gitv2_porcelain IMPLEMENTATION.
 
 
   METHOD zif_abapgit_gitv2_porcelain~list_branches.
-    DATA lv_xstring        TYPE xstring.
-    DATA lt_arguments      TYPE string_table.
-    DATA lv_argument       TYPE string.
-    DATA lv_head_requested TYPE abap_bool.
 
-    APPEND 'peel' TO lt_arguments.
-    APPEND 'symrefs' TO lt_arguments.
-    IF iv_prefix IS NOT INITIAL.
-      lv_argument = |ref-prefix { iv_prefix }|.
-      APPEND lv_argument TO lt_arguments.
-    ENDIF.
+    DATA lo_client   TYPE REF TO zcl_abapgit_http_client.
+    DATA ls_v2_caps  TYPE zcl_abapgit_gitv2_transport=>ty_capabilities.
+    DATA lt_prefixes TYPE string_table.
+    DATA lv_closed   TYPE abap_bool.
+    DATA lx_error    TYPE REF TO zcx_abapgit_exception.
 
-    lv_xstring = send_command(
-      iv_url       = iv_url
-      iv_command   = |ls-refs|
-      it_arguments = lt_arguments ).
-
-    IF iv_prefix IS INITIAL OR iv_prefix = zif_abapgit_git_definitions=>c_head_name.
-      lv_head_requested = abap_true.
-    ENDIF.
-
-    CREATE OBJECT ro_list TYPE zcl_abapgit_git_branch_list
+    zcl_abapgit_gitv2_transport=>discover(
       EXPORTING
-        iv_data_v2        = lv_xstring
-        iv_head_requested = lv_head_requested.
+        iv_url    = iv_url
+      IMPORTING
+        eo_client = lo_client
+        es_caps   = ls_v2_caps ).
+
+    TRY.
+        IF ls_v2_caps-supported = abap_false.
+          zcx_abapgit_exception=>raise( 'Git protocol v2 is not supported by the server' ).
+        ENDIF.
+
+        IF iv_prefix IS NOT INITIAL.
+          APPEND iv_prefix TO lt_prefixes.
+        ENDIF.
+
+        ro_list = zcl_abapgit_gitv2_transport=>ls_refs(
+          io_client   = lo_client
+          iv_url      = iv_url
+          it_prefixes = lt_prefixes
+          iv_close    = abap_true ).
+        lv_closed = abap_true.
+      CATCH zcx_abapgit_exception INTO lx_error.
+        IF lv_closed = abap_false AND lo_client IS BOUND.
+          lo_client->close( ).
+        ENDIF.
+        RAISE EXCEPTION lx_error.
+    ENDTRY.
 
   ENDMETHOD.
 
