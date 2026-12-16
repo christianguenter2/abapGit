@@ -42,6 +42,9 @@ CLASS zcl_abapgit_repo DEFINITION
     METHODS constructor
       IMPORTING
         !is_data TYPE zif_abapgit_persistence=>ty_repo .
+    METHODS set_prefetch_remote
+      IMPORTING
+        !iv_prefetch TYPE abap_bool .
 
   PROTECTED SECTION.
 
@@ -49,9 +52,13 @@ CLASS zcl_abapgit_repo DEFINITION
     DATA mt_remote TYPE zif_abapgit_git_definitions=>ty_files_tt .
     DATA mv_request_local_refresh TYPE abap_bool .
     DATA mv_request_remote_refresh TYPE abap_bool .
+    DATA mv_prefetch_remote TYPE abap_bool .
     DATA mi_log TYPE REF TO zif_abapgit_log .
     DATA mi_listener TYPE REF TO zif_abapgit_repo_listener .
     DATA mo_apack_reader TYPE REF TO zcl_abapgit_apack_reader .
+
+    METHODS on_parallel_started
+      FOR EVENT parallel_started OF zcl_abapgit_serialize .
 
     METHODS find_remote_dot_apack
       RETURNING
@@ -683,6 +690,12 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
   METHOD zif_abapgit_repo~get_files_local.
 
     DATA lo_serialize TYPE REF TO zcl_abapgit_serialize.
+    DATA lv_prefetch TYPE abap_bool.
+
+    lv_prefetch = boolc( mv_prefetch_remote = abap_true
+      AND mv_request_remote_refresh = abap_true
+      AND is_offline( ) = abap_false ).
+    CLEAR mv_prefetch_remote.
 
     " Serialization happened before and no refresh request
     IF lines( mt_local ) > 0 AND mv_request_local_refresh = abap_false AND iv_force = abap_false.
@@ -695,16 +708,41 @@ CLASS zcl_abapgit_repo IMPLEMENTATION.
         io_dot_abapgit    = get_dot_abapgit( )
         is_local_settings = get_local_settings( ).
 
-    rt_files = lo_serialize->files_local(
-      iv_package     = get_package( )
-      ii_data_config = get_data_config( )
-      ii_log         = ii_log ).
+    IF lv_prefetch = abap_true.
+      SET HANDLER on_parallel_started FOR lo_serialize.
+    ENDIF.
+
+    TRY.
+        rt_files = lo_serialize->files_local(
+          iv_package       = get_package( )
+          ii_data_config   = get_data_config( )
+          ii_log           = ii_log
+          iv_prefetch_wave = lv_prefetch ).
+      CLEANUP.
+        IF lv_prefetch = abap_true.
+          SET HANDLER on_parallel_started FOR lo_serialize ACTIVATION abap_false.
+        ENDIF.
+    ENDTRY.
+
+    IF lv_prefetch = abap_true.
+      SET HANDLER on_parallel_started FOR lo_serialize ACTIVATION abap_false.
+    ENDIF.
 
     remove_locally_excluded_files( CHANGING ct_loc_files = rt_files ).
 
     mt_local                 = rt_files.
     mv_request_local_refresh = abap_false. " Fulfill refresh
 
+  ENDMETHOD.
+
+
+  METHOD on_parallel_started.
+    RETURN.
+  ENDMETHOD.
+
+
+  METHOD set_prefetch_remote.
+    mv_prefetch_remote = iv_prefetch.
   ENDMETHOD.
 
 
