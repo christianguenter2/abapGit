@@ -48,6 +48,7 @@ FUNCTION z_abapgit_serialize_batch.
   ENDLOOP.
 
   zcl_abapgit_longtexts=>preload( lt_tadir ).
+  zcl_abapgit_oo_base=>preload( lt_tadir ).
 
   IF lt_checked IS NOT INITIAL.
     zcl_abapgit_objects_activation=>set_inactive_cache(
@@ -84,10 +85,12 @@ FUNCTION z_abapgit_serialize_batch.
       ENDLOOP.
     CLEANUP.
       zcl_abapgit_longtexts=>clear_preload( ).
+      zcl_abapgit_oo_base=>clear_preload( ).
       zcl_abapgit_objects_activation=>clear_inactive_cache( ).
   ENDTRY.
 
   zcl_abapgit_longtexts=>clear_preload( ).
+  zcl_abapgit_oo_base=>clear_preload( ).
   zcl_abapgit_objects_activation=>clear_inactive_cache( ).
 
   EXPORT data = lt_results TO DATA BUFFER ev_result.
