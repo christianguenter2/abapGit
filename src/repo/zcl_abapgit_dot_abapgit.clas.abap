@@ -4,6 +4,7 @@ CLASS zcl_abapgit_dot_abapgit DEFINITION
 
   PUBLIC SECTION.
 
+    CLASS-METHODS class_constructor.
     CLASS-METHODS build_default
       RETURNING
         VALUE(ro_dot_abapgit) TYPE REF TO zcl_abapgit_dot_abapgit .
@@ -126,8 +127,22 @@ CLASS zcl_abapgit_dot_abapgit DEFINITION
   PROTECTED SECTION.
   PRIVATE SECTION.
 
-    DATA ms_data TYPE zif_abapgit_dot_abapgit=>ty_dot_abapgit .
+    TYPES:
+      BEGIN OF ty_ignore_pattern,
+        pattern TYPE string,
+        negated TYPE abap_bool,
+      END OF ty_ignore_pattern,
+      ty_ignore_patterns TYPE STANDARD TABLE OF ty_ignore_pattern WITH DEFAULT KEY.
 
+    CLASS-DATA gv_dot_abapgit TYPE string.
+    CLASS-DATA gv_dot_apack TYPE string.
+
+    DATA ms_data TYPE zif_abapgit_dot_abapgit=>ty_dot_abapgit .
+    DATA mv_starting_pattern TYPE string.
+    DATA mt_ignore_patterns TYPE ty_ignore_patterns.
+    DATA mv_ignore_cached TYPE abap_bool.
+
+    METHODS build_ignore_cache.
     CLASS-METHODS to_xml
       IMPORTING
         !is_data      TYPE zif_abapgit_dot_abapgit=>ty_dot_abapgit
@@ -149,6 +164,14 @@ ENDCLASS.
 CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
 
 
+  METHOD class_constructor.
+
+    gv_dot_abapgit = '/' && zif_abapgit_definitions=>c_dot_abapgit.
+    gv_dot_apack   = '/' && zif_abapgit_apack_definitions=>c_dot_apack_manifest.
+
+  ENDMETHOD.
+
+
   METHOD add_ignore.
 
     DATA: lv_name TYPE string.
@@ -165,6 +188,38 @@ CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
 
     APPEND INITIAL LINE TO ms_data-ignore ASSIGNING <lv_ignore>.
     <lv_ignore> = lv_name.
+
+    CLEAR: mt_ignore_patterns, mv_ignore_cached.
+
+  ENDMETHOD.
+
+
+  METHOD build_ignore_cache.
+
+    DATA: lv_ignore  TYPE string,
+          ls_pattern TYPE ty_ignore_pattern.
+
+    CLEAR mt_ignore_patterns.
+
+    LOOP AT ms_data-ignore INTO lv_ignore WHERE table_line IS NOT INITIAL.
+      " # needs to be escaped since it's the escape character
+      " and used as namespace separator in filenames, for example
+      lv_ignore = replace(
+        val  = lv_ignore
+        sub  = '#'
+        with = '##'
+        occ  = 0 ).
+      CLEAR ls_pattern.
+      IF lv_ignore(1) = '!'.
+        ls_pattern-negated = abap_true.
+        ls_pattern-pattern = lv_ignore+1(*).
+      ELSE.
+        ls_pattern-pattern = lv_ignore.
+      ENDIF.
+      APPEND ls_pattern TO mt_ignore_patterns.
+    ENDLOOP.
+
+    mv_ignore_cached = abap_true.
 
   ENDMETHOD.
 
@@ -187,6 +242,7 @@ CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
 
   METHOD constructor.
     ms_data = is_data.
+    mv_starting_pattern = ms_data-starting_folder && '*'.
   ENDMETHOD.
 
 
@@ -314,28 +370,20 @@ CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
 
   METHOD is_ignored.
 
-    DATA: lv_name     TYPE string,
-          lv_starting TYPE string,
-          lv_dot      TYPE string,
-          lv_ignore   TYPE string.
+    DATA lv_name TYPE string.
+
+    FIELD-SYMBOLS <ls_pattern> TYPE ty_ignore_pattern.
 
 
     lv_name = iv_path && iv_filename.
 
-    CONCATENATE ms_data-starting_folder '*' INTO lv_starting.
-
     " Always allow .abapgit.xml and .apack-manifest.xml
-    CONCATENATE '/' zif_abapgit_definitions=>c_dot_abapgit INTO lv_dot.
-    IF lv_name = lv_dot.
-      RETURN.
-    ENDIF.
-    CONCATENATE '/' zif_abapgit_apack_definitions=>c_dot_apack_manifest INTO lv_dot.
-    IF lv_name = lv_dot.
+    IF lv_name = gv_dot_abapgit OR lv_name = gv_dot_apack.
       RETURN.
     ENDIF.
 
     " Ignore all files outside of starting folder tree
-    IF ms_data-starting_folder <> '/' AND NOT lv_name CP lv_starting.
+    IF ms_data-starting_folder <> '/' AND NOT lv_name CP mv_starting_pattern.
       rv_ignored = abap_true.
     ENDIF.
 
@@ -344,21 +392,19 @@ CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
       rv_ignored = abap_false.
     ENDIF.
 
+    IF mv_ignore_cached = abap_false.
+      build_ignore_cache( ).
+    ENDIF.
+
     " Ignore all files matching pattern in ignore list
     " Patterns are read top-to-bottom with later ones overriding earlier (like .gitignore)
-    LOOP AT ms_data-ignore INTO lv_ignore WHERE table_line IS NOT INITIAL.
-      " # needs to be escaped since it's the escape character
-      " and used as namespace separator in filenames, for example
-      lv_ignore = replace(
-        val  = lv_ignore
-        sub  = '#'
-        with = '##'
-        occ  = 0 ).
-      IF lv_name CP lv_ignore.
+    LOOP AT mt_ignore_patterns ASSIGNING <ls_pattern>.
+      IF <ls_pattern>-negated = abap_true.
+        IF lv_name CP <ls_pattern>-pattern.
+          rv_ignored = abap_false.
+        ENDIF.
+      ELSEIF lv_name CP <ls_pattern>-pattern.
         rv_ignored = abap_true.
-      ENDIF.
-      IF lv_ignore(1) = '!' AND lv_name CP lv_ignore+1(*).
-        rv_ignored = abap_false.
       ENDIF.
     ENDLOOP.
 
@@ -373,6 +419,8 @@ CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
     lv_name = iv_path && iv_filename.
 
     DELETE TABLE ms_data-ignore FROM lv_name.
+
+    CLEAR: mt_ignore_patterns, mv_ignore_cached.
 
   ENDMETHOD.
 
@@ -425,6 +473,7 @@ CLASS zcl_abapgit_dot_abapgit IMPLEMENTATION.
 
   METHOD set_starting_folder.
     ms_data-starting_folder = iv_path.
+    mv_starting_pattern = ms_data-starting_folder && '*'.
   ENDMETHOD.
 
 
