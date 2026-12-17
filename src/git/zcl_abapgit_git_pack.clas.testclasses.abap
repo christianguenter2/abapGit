@@ -282,9 +282,15 @@ CLASS ltcl_pack DEFINITION FOR TESTING DURATION SHORT RISK LEVEL HARMLESS FINAL.
         RAISING zcx_abapgit_exception,
       pack_two_tails_same_data FOR TESTING
         RAISING zcx_abapgit_exception,
+      pack_two_tails_wrong_data FOR TESTING
+        RAISING zcx_abapgit_exception,
+      encode_stale_adler32 FOR TESTING
+        RAISING zcx_abapgit_exception,
       pack_foreign_zlib_two FOR TESTING
         RAISING zcx_abapgit_exception,
       pack_embedded_zlib_header FOR TESTING
+        RAISING zcx_abapgit_exception,
+      pack_stored_blocks FOR TESTING
         RAISING zcx_abapgit_exception,
       pack_mixed_zlib_headers FOR TESTING
         RAISING zcx_abapgit_exception,
@@ -310,10 +316,11 @@ CLASS ltcl_pack DEFINITION FOR TESTING DURATION SHORT RISK LEVEL HARMLESS FINAL.
         IMPORTING iv_data          TYPE xstring
         RETURNING VALUE(rv_stream) TYPE xstring,
       append_stored_blob
-        IMPORTING iv_data    TYPE xstring
-                  iv_zlib    TYPE xsequence DEFAULT '789C'
-        CHANGING  cv_pack    TYPE xstring
-                  ct_objects TYPE zif_abapgit_definitions=>ty_objects_tt
+        IMPORTING iv_data         TYPE xstring
+                  iv_zlib         TYPE xsequence DEFAULT '789C'
+                  iv_prefix_fixed TYPE abap_bool DEFAULT abap_false
+        CHANGING  cv_pack         TYPE xstring
+                  ct_objects      TYPE zif_abapgit_definitions=>ty_objects_tt
         RAISING   zcx_abapgit_exception,
       finalize_pack
         CHANGING cv_pack TYPE xstring
@@ -359,7 +366,63 @@ CLASS ltcl_pack IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD pack_two_tails_wrong_data.
+
+    " Two blobs. At byte 39 of the first DEFLATE stream both 16-byte tails
+    " supply 128 extra a's. The result has the right size but the wrong contents.
+    " Accepting this cut makes 77 look like a REF_DELTA header for the second blob.
+    CONSTANTS: lc_pack1 TYPE x LENGTH 40
+                 VALUE '5041434B0000000200000002B30C789C15C10109000000C3A0ACBE7F8871DDB66DDBB66DDBB66DDB',
+               lc_pack2 TYPE x LENGTH 40
+                 VALUE 'B66DDBB66DDBB66DDBB66DDBB66D1B0000000077DBB66DDB0600000000000000000001788E4A3137',
+               lc_pack3 TYPE x LENGTH 35
+                 VALUE '789C4B4C4A4E494D4B07000ADB02BD34A0E5A22CE690053CB2816E8DCCB72866D661E7'.
+
+    DATA: lv_pack   TYPE xstring,
+          lt_result TYPE zif_abapgit_definitions=>ty_objects_tt,
+          ls_result LIKE LINE OF lt_result.
+
+    CONCATENATE lc_pack1 lc_pack2 lc_pack3 INTO lv_pack IN BYTE MODE.
+    lt_result = zcl_abapgit_git_pack=>decode( lv_pack ).
+
+    cl_abap_unit_assert=>assert_equals(
+      exp = 2
+      act = lines( lt_result ) ).
+    READ TABLE lt_result INTO ls_result INDEX 1.
+    cl_abap_unit_assert=>assert_equals(
+      exp = '2796bcbb0db93519820ff42c37feb3ba7d2b95bb'
+      act = ls_result-sha1 ).
+    READ TABLE lt_result INTO ls_result INDEX 2.
+    cl_abap_unit_assert=>assert_equals(
+      exp = 'dda6eb4b7b86af8aea969498003937b7c8aa46be'
+      act = ls_result-sha1 ).
+
+  ENDMETHOD.
+
+  METHOD encode_stale_adler32.
+
+    DATA: lt_objects TYPE zif_abapgit_definitions=>ty_objects_tt,
+          ls_object  LIKE LINE OF lt_objects,
+          lv_pack    TYPE xstring,
+          lv_offset  TYPE i,
+          lv_adler32 TYPE zif_abapgit_git_definitions=>ty_adler32.
+
+    ls_object = object_blob( zcl_abapgit_convert=>string_to_xstring_utf8( 'blob' ) ).
+    ls_object-adler32 = 'FFFFFFFF'.
+    APPEND ls_object TO lt_objects.
+
+    lv_pack = zcl_abapgit_git_pack=>encode( lt_objects ).
+    lv_offset = xstrlen( lv_pack ) - 24.
+    lv_adler32 = lv_pack+lv_offset(4).
+    cl_abap_unit_assert=>assert_equals(
+      exp = zcl_abapgit_hash=>adler32( ls_object-data )
+      act = lv_adler32 ).
+
+  ENDMETHOD.
+
   METHOD append_stored_blob.
+
+    CONSTANTS lc_mixed TYPE x LENGTH 2 VALUE '0204'.
 
     DATA: ls_object  LIKE LINE OF ct_objects,
           lv_header  TYPE xstring,
@@ -375,6 +438,12 @@ CLASS ltcl_pack IMPLEMENTATION.
       iv_length = xstrlen( iv_data ) ).
     lv_adler32 = zcl_abapgit_hash=>adler32( iv_data ).
     lv_stream = stored_deflate( iv_data ).
+    IF iv_prefix_fixed = abap_true.
+      " Prefix a single stored block with an empty fixed-Huffman block so the
+      " decoder has to search for the next header instead of using LEN directly.
+      ASSERT xstrlen( iv_data ) <= 65535.
+      CONCATENATE lc_mixed lv_stream+1 INTO lv_stream IN BYTE MODE.
+    ENDIF.
     CONCATENATE cv_pack lv_header iv_zlib lv_stream lv_adler32 INTO cv_pack IN BYTE MODE.
 
   ENDMETHOD.
@@ -460,6 +529,41 @@ CLASS ltcl_pack IMPLEMENTATION.
 
   ENDMETHOD.
 
+  METHOD pack_stored_blocks.
+
+    " Force stored_deflate to split the payload at the 65535-byte block limit.
+    CONSTANTS: lc_header TYPE x LENGTH 12 VALUE '5041434B0000000200000002',
+               lc_chunk  TYPE x LENGTH 16384 VALUE '31789C'.
+
+    DATA: lv_pack    TYPE xstring,
+          lv_data    TYPE xstring,
+          lt_objects TYPE zif_abapgit_definitions=>ty_objects_tt,
+          lt_result  LIKE lt_objects.
+
+    lv_pack = lc_header.
+    CONCATENATE lc_chunk lc_chunk lc_chunk lc_chunk INTO lv_data IN BYTE MODE.
+    append_stored_blob(
+      EXPORTING
+        iv_data    = lv_data
+      CHANGING
+        cv_pack    = lv_pack
+        ct_objects = lt_objects ).
+    CLEAR lv_data.
+    append_stored_blob(
+      EXPORTING
+        iv_data    = lv_data
+      CHANGING
+        cv_pack    = lv_pack
+        ct_objects = lt_objects ).
+    finalize_pack( CHANGING cv_pack = lv_pack ).
+
+    lt_result = zcl_abapgit_git_pack=>decode( lv_pack ).
+    cl_abap_unit_assert=>assert_equals(
+      exp = lt_objects
+      act = lt_result ).
+
+  ENDMETHOD.
+
   METHOD pack_mixed_zlib_headers.
 
     " Three objects alternating 7801 and 789C zlib headers: the header scan must find
@@ -485,11 +589,12 @@ CLASS ltcl_pack IMPLEMENTATION.
       ENDIF.
       append_stored_blob(
         EXPORTING
-          iv_data    = lv_data
-          iv_zlib    = lv_zlib
+          iv_data         = lv_data
+          iv_zlib         = lv_zlib
+          iv_prefix_fixed = abap_true
         CHANGING
-          cv_pack    = lv_pack
-          ct_objects = lt_objects ).
+          cv_pack         = lv_pack
+          ct_objects      = lt_objects ).
     ENDDO.
 
     finalize_pack( CHANGING cv_pack = lv_pack ).
@@ -535,10 +640,11 @@ CLASS ltcl_pack IMPLEMENTATION.
     lv_pack = lc_pack_header.
     append_stored_blob(
       EXPORTING
-        iv_data    = lv_base
+        iv_data         = lv_base
+        iv_prefix_fixed = abap_true
       CHANGING
-        cv_pack    = lv_pack
-        ct_objects = lt_objects ).
+        cv_pack         = lv_pack
+        ct_objects      = lt_objects ).
 
     lv_header = zcl_abapgit_git_pack=>type_and_length(
       iv_type   = zif_abapgit_git_definitions=>c_type-ref_d
@@ -570,8 +676,7 @@ CLASS ltcl_pack IMPLEMENTATION.
     " Padding a short prefix with FF also produces the declared length of the first blob.
     CONSTANTS: lc_header TYPE x LENGTH 12 VALUE '5041434B0000000200000002',
                lc_first  TYPE x LENGTH 13 VALUE '6162630000000031789C8B0000',
-               lc_second TYPE x LENGTH 1 VALUE '59',
-               lc_mixed  TYPE x LENGTH 2 VALUE '0204'.
+               lc_second TYPE x LENGTH 1 VALUE '59'.
 
     DATA: lv_pack    TYPE xstring,
           lv_data    TYPE xstring,
@@ -581,17 +686,17 @@ CLASS ltcl_pack IMPLEMENTATION.
     lv_pack = lc_header.
     lv_data = lc_first.
     append_stored_blob(
-      EXPORTING iv_data    = lv_data
-      CHANGING  cv_pack    = lv_pack
-                ct_objects = lt_objects ).
+      EXPORTING
+        iv_data         = lv_data
+        iv_prefix_fixed = abap_true
+      CHANGING
+        cv_pack         = lv_pack
+        ct_objects      = lt_objects ).
     lv_data = lc_second.
     append_stored_blob(
       EXPORTING iv_data    = lv_data
       CHANGING  cv_pack    = lv_pack
                 ct_objects = lt_objects ).
-    " Prefix the stored block with an empty fixed-Huffman block so the header
-    " search must reject the decoy even when it cannot skip stored blocks.
-    CONCATENATE lv_pack(15) lc_mixed lv_pack+16 INTO lv_pack IN BYTE MODE.
     finalize_pack( CHANGING cv_pack = lv_pack ).
 
     lt_result = zcl_abapgit_git_pack=>decode( lv_pack ).
@@ -694,10 +799,11 @@ CLASS ltcl_pack IMPLEMENTATION.
     lv_data = lc_af.
     append_stored_blob(
       EXPORTING
-        iv_data    = lv_data
+        iv_data         = lv_data
+        iv_prefix_fixed = abap_true
       CHANGING
-        cv_pack    = lv_pack
-        ct_objects = lt_objects ).
+        cv_pack         = lv_pack
+        ct_objects      = lt_objects ).
     lv_data = zcl_abapgit_convert=>string_to_xstring_utf8( 'Object after MSB=1 adler32 byte' ).
     append_stored_blob(
       EXPORTING
