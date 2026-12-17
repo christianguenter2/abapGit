@@ -11,14 +11,28 @@ CLASS zcl_abapgit_sap_package DEFINITION
       IMPORTING
         !iv_package TYPE devclass.
 
+    CLASS-METHODS clear_cache.
+
   PROTECTED SECTION.
   PRIVATE SECTION.
+    TYPES:
+      BEGIN OF ty_parent,
+        devclass TYPE devclass,
+        parentcl TYPE parentcl,
+      END OF ty_parent,
+      ty_parent_tt TYPE HASHED TABLE OF ty_parent WITH UNIQUE KEY devclass.
+    CLASS-DATA gt_parent TYPE ty_parent_tt.
     DATA mv_package TYPE devclass.
 ENDCLASS.
 
 
 
 CLASS zcl_abapgit_sap_package IMPLEMENTATION.
+
+
+  METHOD clear_cache.
+    CLEAR gt_parent.
+  ENDMETHOD.
 
 
   METHOD constructor.
@@ -205,6 +219,8 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
     ENDIF.
 
     li_package->set_changeable( abap_false ).
+
+    DELETE TABLE gt_parent WITH TABLE KEY devclass = is_package-devclass.
 
   ENDMETHOD.
 
@@ -417,23 +433,28 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
 
   METHOD zif_abapgit_sap_package~list_subpackages.
 
-    DATA lt_list LIKE rt_list.
+    DATA lt_sub TYPE STANDARD TABLE OF ty_parent WITH DEFAULT KEY.
+    FIELD-SYMBOLS <ls_sub> LIKE LINE OF lt_sub.
 
-    SELECT devclass FROM tdevc
-      INTO TABLE lt_list
+    SELECT devclass parentcl FROM tdevc
+      INTO TABLE lt_sub
       WHERE parentcl = mv_package
       ORDER BY PRIMARY KEY.               "#EC CI_SUBRC "#EC CI_GENBUFF
 
-    rt_list = lt_list.
-    WHILE lines( lt_list ) > 0.
+    WHILE lines( lt_sub ) > 0.
+      LOOP AT lt_sub ASSIGNING <ls_sub>.
+        APPEND <ls_sub>-devclass TO rt_list.
+        MODIFY TABLE gt_parent FROM <ls_sub>.
+        IF sy-subrc <> 0.
+          INSERT <ls_sub> INTO TABLE gt_parent.
+        ENDIF.
+      ENDLOOP.
 
-      SELECT devclass FROM tdevc
-        INTO TABLE lt_list
-        FOR ALL ENTRIES IN lt_list
-        WHERE parentcl = lt_list-table_line
+      SELECT devclass parentcl FROM tdevc
+        INTO TABLE lt_sub
+        FOR ALL ENTRIES IN lt_sub
+        WHERE parentcl = lt_sub-devclass
         ORDER BY PRIMARY KEY.             "#EC CI_SUBRC "#EC CI_GENBUFF
-      APPEND LINES OF lt_list TO rt_list.
-
     ENDWHILE.
 
   ENDMETHOD.
@@ -491,11 +512,23 @@ CLASS zcl_abapgit_sap_package IMPLEMENTATION.
 
   METHOD zif_abapgit_sap_package~read_parent.
 
+    DATA ls_parent TYPE ty_parent.
+
+    READ TABLE gt_parent INTO ls_parent WITH TABLE KEY devclass = mv_package.
+    IF sy-subrc = 0.
+      rv_parentcl = ls_parent-parentcl.
+      RETURN.
+    ENDIF.
+
     SELECT SINGLE parentcl FROM tdevc INTO rv_parentcl
       WHERE devclass = mv_package.                      "#EC CI_GENBUFF
     IF sy-subrc <> 0.
       zcx_abapgit_exception=>raise( |Inconsistent package structure! Cannot find parent for { mv_package }| ).
     ENDIF.
+
+    ls_parent-devclass = mv_package.
+    ls_parent-parentcl = rv_parentcl.
+    INSERT ls_parent INTO TABLE gt_parent.
 
   ENDMETHOD.
 
