@@ -1247,13 +1247,16 @@ CLASS ltcl_serialize_batch_tasks DEFINITION FOR TESTING DURATION SHORT RISK LEVE
 
   PRIVATE SECTION.
     DATA:
-      mo_environment_double TYPE REF TO ltd_environment,
-      mo_cut                TYPE REF TO ltd_batch_serializer,
-      mi_log                TYPE REF TO zif_abapgit_log.
+      mo_environment_double   TYPE REF TO ltd_environment,
+      mo_cut                  TYPE REF TO ltd_batch_serializer,
+      mi_log                  TYPE REF TO zif_abapgit_log,
+      mv_notified_count       TYPE i,
+      mv_dispatched_at_notify TYPE i.
 
     METHODS:
       setup,
       teardown,
+      on_parallel_started FOR EVENT parallel_started OF zcl_abapgit_serialize,
       given_programs
         IMPORTING
           iv_count        TYPE i
@@ -1269,7 +1272,8 @@ CLASS ltcl_serialize_batch_tasks DEFINITION FOR TESTING DURATION SHORT RISK LEVE
       inactive_flag_passed_to_batch FOR TESTING RAISING zcx_abapgit_exception,
       tasks_reused_and_closed FOR TESTING RAISING zcx_abapgit_exception,
       failed_task_not_reused FOR TESTING RAISING zcx_abapgit_exception,
-      stalled_tasks_closed_on_error FOR TESTING.
+      stalled_tasks_closed_on_error FOR TESTING,
+      prefetch_wave_notifies FOR TESTING RAISING zcx_abapgit_exception.
 
 ENDCLASS.
 
@@ -1594,6 +1598,45 @@ CLASS ltcl_serialize_batch_tasks IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = lines( mo_cut->mt_closed_tasks )
       exp = 2 ).
+
+  ENDMETHOD.
+
+  METHOD on_parallel_started.
+    mv_notified_count = mv_notified_count + 1.
+    mv_dispatched_at_notify = lines( mo_cut->mt_dispatched ).
+  ENDMETHOD.
+
+  METHOD prefetch_wave_notifies.
+
+    DATA: lt_files TYPE zif_abapgit_definitions=>ty_files_item_tt,
+          lt_first TYPE zcl_abapgit_serialize=>ty_parallel_objects.
+
+    CLEAR: mv_notified_count, mv_dispatched_at_notify.
+    mo_cut->mv_batch_size = 0.
+    SET HANDLER on_parallel_started FOR mo_cut.
+
+    " 200 objects across 2 processes: first wave dispatches 2 batches of 50 (half the workload),
+    " then raises parallel_started while both workers are active, then continues with normal batches
+    lt_files = mo_cut->serialize(
+      it_tadir         = given_programs( 200 )
+      ii_log           = mi_log
+      iv_prefetch_wave = abap_true ).
+
+    SET HANDLER on_parallel_started FOR mo_cut ACTIVATION abap_false.
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( lt_files )
+      exp = 200 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mv_notified_count
+      exp = 1 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mv_dispatched_at_notify
+      exp = 2 ).
+    READ TABLE mo_cut->mt_dispatched INTO lt_first INDEX 1.
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( lt_first )
+      exp = 50 ).
 
   ENDMETHOD.
 
