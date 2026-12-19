@@ -509,6 +509,14 @@ CLASS ltcl_longtexts IMPLEMENTATION.
     ls_tadir-obj_name = 'ZTEST_PRELOAD_TABL'.
     APPEND ls_tadir TO lt_tadir.
 
+    ls_tadir-object   = 'CLAS'.
+    ls_tadir-obj_name = 'ZCL_TEST_PRELOAD'.
+    APPEND ls_tadir TO lt_tadir.
+
+    ls_tadir-object   = 'INTF'.
+    ls_tadir-obj_name = 'ZIF_TEST_PRELOAD'.
+    APPEND ls_tadir TO lt_tadir.
+
     zcl_abapgit_longtexts=>preload( lt_tadir ).
 
     cl_abap_unit_assert=>assert_equals(
@@ -517,6 +525,9 @@ CLASS ltcl_longtexts IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = lines( zcl_abapgit_longtexts=>gt_preloaded_keys )
       exp = 3 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( zcl_abapgit_longtexts=>gt_preloaded_prefix_keys )
+      exp = 7 ).
 
     lt_longtexts = mo_cut->read(
       iv_object_name = 'ZTEST_PRELOAD_DTEL'
@@ -529,6 +540,7 @@ CLASS ltcl_longtexts IMPLEMENTATION.
       act = zcl_abapgit_longtexts=>gv_preloaded
       exp = abap_false ).
     cl_abap_unit_assert=>assert_initial( zcl_abapgit_longtexts=>gt_preloaded_keys ).
+    cl_abap_unit_assert=>assert_initial( zcl_abapgit_longtexts=>gt_preloaded_prefix_keys ).
 
   ENDMETHOD.
 
