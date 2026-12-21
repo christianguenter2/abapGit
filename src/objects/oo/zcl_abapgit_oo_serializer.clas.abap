@@ -131,6 +131,7 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
 
   METHOD read_include.
 
+    DATA ls_include TYPE progstruc.
     DATA lv_program TYPE syrepid.
     DATA lt_source  TYPE abaptxt255_tab.
 
@@ -139,16 +140,15 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
       OR iv_type = seop_ext_class_macros
       OR iv_type = seop_ext_class_testclasses.
 
-    lv_program = zcl_abapgit_oo_base=>get_local_include_name(
-      iv_clsname = is_clskey-clsname
-      iv_type    = iv_type ).
-    IF lv_program IS INITIAL.
-      RETURN.
-    ENDIF.
+    ls_include-rootname = is_clskey-clsname.
+    OVERLAY ls_include-rootname WITH '=============================='.
+    ls_include-categorya = iv_type(1).
+    ls_include-codea = iv_type+1(4).
 
 * it looks like there is an issue in function module SEO_CLASS_GET_INCLUDE_SOURCE
 * on 750 kernels, where the READ REPORT without STATE addition does not
 * return the active version, this method is a workaround for this issue
+    lv_program = ls_include.
     TRY.
         lt_source = zcl_abapgit_factory=>get_sap_report( )->read_report( lv_program ).
       CATCH zcx_abapgit_exception ##NO_HANDLER.
