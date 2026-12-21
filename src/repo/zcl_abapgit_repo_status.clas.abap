@@ -10,6 +10,8 @@ CLASS zcl_abapgit_repo_status DEFINITION
         !ii_repo          TYPE REF TO zif_abapgit_repo
         !ii_log           TYPE REF TO zif_abapgit_log OPTIONAL
         !ii_obj_filter    TYPE REF TO zif_abapgit_object_filter OPTIONAL
+        !it_local         TYPE zif_abapgit_definitions=>ty_files_item_tt OPTIONAL
+        !it_remote        TYPE zif_abapgit_git_definitions=>ty_files_tt OPTIONAL
       RETURNING
         VALUE(rt_results) TYPE zif_abapgit_definitions=>ty_results_tt
       RAISING
@@ -32,7 +34,9 @@ CLASS zcl_abapgit_repo_status IMPLEMENTATION.
     DATA li_instance TYPE REF TO zif_abapgit_status_calc.
     DATA lo_consistency_checks TYPE REF TO lcl_status_consistency_checks.
 
-    IF ii_obj_filter IS INITIAL.
+    IF it_local IS SUPPLIED.
+      lt_local = it_local.
+    ELSEIF ii_obj_filter IS INITIAL.
       lt_local = ii_repo->get_files_local( ii_log ).
     ELSE.
       lt_local = ii_repo->get_files_local_filtered(
@@ -48,8 +52,12 @@ CLASS zcl_abapgit_repo_status IMPLEMENTATION.
       ii_repo->find_remote_dot_abapgit( ).
     ENDIF.
 
-    lt_remote = ii_repo->get_files_remote( ii_obj_filter = ii_obj_filter
-                                           iv_ignore_files = abap_true ).
+    IF it_remote IS SUPPLIED.
+      lt_remote = it_remote.
+    ELSE.
+      lt_remote = ii_repo->get_files_remote( ii_obj_filter = ii_obj_filter
+                                             iv_ignore_files = abap_true ).
+    ENDIF.
 
     li_exit = zcl_abapgit_exit=>get_instance( ).
     li_exit->pre_calculate_repo_status(

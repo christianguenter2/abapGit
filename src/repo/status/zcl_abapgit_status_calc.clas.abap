@@ -429,10 +429,30 @@ CLASS zcl_abapgit_status_calc IMPLEMENTATION.
 
   METHOD process_remote.
 
+    TYPES:
+      BEGIN OF ty_local_by_name,
+        filename TYPE string,
+        sha1     TYPE zif_abapgit_git_definitions=>ty_sha1,
+      END OF ty_local_by_name.
+
+    DATA: lt_local_by_name TYPE HASHED TABLE OF ty_local_by_name WITH UNIQUE KEY filename,
+          ls_local_by_name TYPE ty_local_by_name.
+
     FIELD-SYMBOLS:
-      <ls_remote> LIKE LINE OF it_unprocessed_remote,
-      <ls_result> LIKE LINE OF ct_results,
-      <ls_local>  LIKE LINE OF it_local.
+      <ls_remote>        LIKE LINE OF it_unprocessed_remote,
+      <ls_result>        LIKE LINE OF ct_results,
+      <ls_local>         LIKE LINE OF it_local,
+      <ls_local_by_name> TYPE ty_local_by_name.
+
+    IF it_unprocessed_remote IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    LOOP AT it_local ASSIGNING <ls_local>.
+      ls_local_by_name-filename = <ls_local>-file-filename.
+      ls_local_by_name-sha1     = <ls_local>-file-sha1.
+      INSERT ls_local_by_name INTO TABLE lt_local_by_name.
+    ENDLOOP.
 
     LOOP AT it_unprocessed_remote ASSIGNING <ls_remote>.
 
@@ -444,13 +464,13 @@ CLASS zcl_abapgit_status_calc IMPLEMENTATION.
         it_state_idx = it_state_idx ).
 
       " Check if same file exists in different location (not for generic package files)
-      READ TABLE it_local ASSIGNING <ls_local>
-        WITH KEY file-filename = <ls_remote>-filename.
+      READ TABLE lt_local_by_name ASSIGNING <ls_local_by_name>
+        WITH TABLE KEY filename = <ls_remote>-filename.
       IF sy-subrc = 0 AND <ls_remote>-filename <> zcl_abapgit_filename_logic=>c_package_file.
         <ls_result>-match = abap_false.
         <ls_result>-lstate = zif_abapgit_definitions=>c_state-deleted.
         <ls_result>-rstate = zif_abapgit_definitions=>c_state-unchanged.
-        IF <ls_local>-file-sha1 = <ls_remote>-sha1.
+        IF <ls_local_by_name>-sha1 = <ls_remote>-sha1.
           <ls_result>-packmove = abap_true.
         ENDIF.
       ELSE.
