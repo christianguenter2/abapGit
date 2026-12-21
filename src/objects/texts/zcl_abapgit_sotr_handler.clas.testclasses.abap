@@ -1,7 +1,11 @@
+CLASS ltcl_sotr_handler DEFINITION DEFERRED.
+CLASS zcl_abapgit_sotr_handler DEFINITION LOCAL FRIENDS ltcl_sotr_handler.
+
 CLASS ltcl_sotr_handler DEFINITION FOR TESTING
   DURATION SHORT
   RISK LEVEL HARMLESS.
   PRIVATE SECTION.
+    METHODS teardown.
     METHODS is_wd_component_existing
       IMPORTING iv_component_name                  TYPE sobj_name
       RETURNING VALUE(rv_is_wd_component_existing) TYPE abap_bool.
@@ -9,9 +13,14 @@ CLASS ltcl_sotr_handler DEFINITION FOR TESTING
     METHODS sotr_wda_0003_not_exist FOR TESTING.
     METHODS sotr_wda_0004 FOR TESTING.
     METHODS sotr_cx_0002 FOR TESTING.
+    METHODS preload_hit_and_empty FOR TESTING.
+    METHODS preload_clear_and_wildcard FOR TESTING.
 ENDCLASS.
 
 CLASS ltcl_sotr_handler IMPLEMENTATION.
+  METHOD teardown.
+    zcl_abapgit_sotr_handler=>clear_preload( ).
+  ENDMETHOD.
   METHOD is_wd_component_existing.
     DATA ls_repository TYPE wdy_rr_cluster.
     DATA lv_component_name TYPE string.
@@ -106,5 +115,61 @@ CLASS ltcl_sotr_handler IMPLEMENTATION.
       CATCH zcx_abapgit_exception.
         cl_abap_unit_assert=>fail( quit = if_aunit_constants=>method ).
     ENDTRY.
+  ENDMETHOD.
+  METHOD preload_hit_and_empty.
+    DATA: lt_tadir TYPE zif_abapgit_definitions=>ty_tadir_tt,
+          ls_tadir LIKE LINE OF lt_tadir,
+          lt_use   TYPE zcl_abapgit_sotr_handler=>ty_sotr_use_tt.
+
+    ls_tadir-pgmid    = 'R3TR'.
+    ls_tadir-object   = 'CLAS'.
+    ls_tadir-obj_name = 'CX_ABAP_INVALID_NAME'.
+    APPEND ls_tadir TO lt_tadir.
+
+    ls_tadir-obj_name = 'Z_DOES_NOT_EXIST_SOTR'.
+    APPEND ls_tadir TO lt_tadir.
+
+    zcl_abapgit_sotr_handler=>preload( lt_tadir ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = zcl_abapgit_sotr_handler=>gv_preloaded
+      exp = abap_true ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( zcl_abapgit_sotr_handler=>gt_preloaded_keys )
+      exp = 2 ).
+
+    lt_use = zcl_abapgit_sotr_handler=>get_sotr_usage(
+      iv_pgmid    = 'LIMU'
+      iv_object   = 'CPUB'
+      iv_obj_name = 'Z_DOES_NOT_EXIST_SOTR' ).
+    cl_abap_unit_assert=>assert_initial( lt_use ).
+  ENDMETHOD.
+  METHOD preload_clear_and_wildcard.
+    DATA: lt_tadir TYPE zif_abapgit_definitions=>ty_tadir_tt,
+          ls_tadir LIKE LINE OF lt_tadir.
+
+    ls_tadir-pgmid    = 'R3TR'.
+    ls_tadir-object   = 'WDYN'.
+    ls_tadir-obj_name = 'Z_WDYN_TEST'.
+    APPEND ls_tadir TO lt_tadir.
+
+    zcl_abapgit_sotr_handler=>preload( lt_tadir ).
+    cl_abap_unit_assert=>assert_initial( zcl_abapgit_sotr_handler=>gt_preloaded_keys ).
+
+    ls_tadir-object   = 'ENHO'.
+    ls_tadir-obj_name = 'Z_ENHO_TEST'.
+    APPEND ls_tadir TO lt_tadir.
+
+    zcl_abapgit_sotr_handler=>preload( lt_tadir ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( zcl_abapgit_sotr_handler=>gt_preloaded_keys )
+      exp = 1 ).
+
+    zcl_abapgit_sotr_handler=>clear_preload( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = zcl_abapgit_sotr_handler=>gv_preloaded
+      exp = abap_false ).
+    cl_abap_unit_assert=>assert_initial( zcl_abapgit_sotr_handler=>gt_preloaded_keys ).
   ENDMETHOD.
 ENDCLASS.
