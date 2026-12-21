@@ -26,6 +26,8 @@ CLASS ltcl_objects_files DEFINITION FOR TESTING
       RETURNING
         VALUE(rt_result) TYPE abaptxt255_tab.
 
+    METHODS missing_file FOR TESTING.
+    METHODS optional_file FOR TESTING RAISING cx_static_check.
     METHODS read_abap FOR TESTING RAISING cx_static_check.
     METHODS read_xml FOR TESTING RAISING cx_static_check.
     METHODS get_file_pattern FOR TESTING.
@@ -100,6 +102,28 @@ CLASS ltcl_objects_files IMPLEMENTATION.
     APPEND 'My first program' TO rt_result.
     APPEND 'has syntax errors' TO rt_result.
 
+  ENDMETHOD.
+
+  METHOD missing_file.
+    DATA lx_error TYPE REF TO zcx_abapgit_exception.
+
+    TRY.
+        mo_cut->read_string( 'missing' ).
+        cl_abap_unit_assert=>fail( 'Expected missing file' ).
+      CATCH zcx_abapgit_exception INTO lx_error.
+        cl_abap_unit_assert=>assert_equals(
+          act = lx_error->mv_error_code
+          exp = zcx_abapgit_exception=>c_error_code-file_not_found ).
+        cl_abap_unit_assert=>assert_equals(
+          act = lx_error->get_text( )
+          exp = 'File not found: zlf.prog.missing' ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD optional_file.
+    cl_abap_unit_assert=>assert_initial(
+      mo_cut->read_abap( iv_extra = 'missing'
+                         iv_error = abap_false ) ).
   ENDMETHOD.
 
   METHOD read_abap.

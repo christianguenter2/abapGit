@@ -120,6 +120,13 @@ CLASS zcx_abapgit_exception DEFINITION
         !longtext   TYPE csequence OPTIONAL
         !error_code TYPE ty_error_code OPTIONAL .
 
+    "! Propagate the original exception unless the caller handles this code
+    METHODS reraise_unless
+      IMPORTING
+        iv_error_code TYPE ty_error_code
+      RAISING
+        zcx_abapgit_exception.
+
     METHODS get_source_position
         REDEFINITION .
     METHODS if_message~get_longtext
@@ -423,6 +430,13 @@ CLASS zcx_abapgit_exception IMPLEMENTATION.
     REPLACE ALL OCCURRENCES OF cl_abap_char_utilities=>cr_lf IN rv_result WITH ` `.
     REPLACE ALL OCCURRENCES OF ` ` && cl_abap_char_utilities=>newline IN rv_result WITH ` `.
     REPLACE ALL OCCURRENCES OF cl_abap_char_utilities=>newline IN rv_result WITH ` `.
+  ENDMETHOD.
+
+
+  METHOD reraise_unless.
+    IF mv_error_code IS INITIAL OR mv_error_code <> iv_error_code.
+      RAISE EXCEPTION me.
+    ENDIF.
   ENDMETHOD.
 
 

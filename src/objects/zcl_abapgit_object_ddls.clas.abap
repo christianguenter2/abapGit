@@ -26,7 +26,9 @@ CLASS zcl_abapgit_object_ddls DEFINITION PUBLIC INHERITING FROM zcl_abapgit_obje
         VALUE(rv_supported) TYPE abap_bool .
     METHODS read_baseinfo
       RETURNING
-        VALUE(rv_baseinfo_string) TYPE string.
+        VALUE(rv_baseinfo_string) TYPE string
+      RAISING
+        zcx_abapgit_exception.
     METHODS format_source_before_serialize
       CHANGING
         cv_string TYPE string.
@@ -229,13 +231,13 @@ CLASS zcl_abapgit_object_ddls IMPLEMENTATION.
 
   METHOD read_baseinfo.
 
+    DATA lx_file_error TYPE REF TO zcx_abapgit_exception.
+
+    " Older systems do not export baseinfo
     TRY.
         rv_baseinfo_string = mo_files->read_string( 'baseinfo' ).
-
-      CATCH zcx_abapgit_exception.
-        " File not found. That's ok, as the object could have been created in a
-        " system where baseinfo wasn't supported.
-        RETURN.
+      CATCH zcx_abapgit_exception INTO lx_file_error.
+        lx_file_error->reraise_unless( zcx_abapgit_exception=>c_error_code-file_not_found ).
     ENDTRY.
 
   ENDMETHOD.

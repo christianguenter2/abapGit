@@ -177,6 +177,7 @@ CLASS zcl_abapgit_object_form IMPLEMENTATION.
 
   METHOD extract_tdlines.
 
+    DATA lx_file_error TYPE REF TO zcx_abapgit_exception.
     DATA lv_string TYPE string.
     DATA li_xml TYPE REF TO zif_abapgit_xml_input.
 
@@ -184,7 +185,8 @@ CLASS zcl_abapgit_object_form IMPLEMENTATION.
         lv_string = mo_files->read_string( iv_extra =
                                    build_extra_from_header( is_form_data-form_header )
                                            iv_ext   = c_extension_xml ).
-      CATCH zcx_abapgit_exception.
+      CATCH zcx_abapgit_exception INTO lx_file_error.
+        lx_file_error->reraise_unless( zcx_abapgit_exception=>c_error_code-file_not_found ).
 
         lv_string = mo_files->read_string( iv_extra =
                                build_extra_from_header_old( is_form_data-form_header )

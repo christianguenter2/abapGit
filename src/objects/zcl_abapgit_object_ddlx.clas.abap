@@ -103,6 +103,7 @@ CLASS zcl_abapgit_object_ddlx IMPLEMENTATION.
 
   METHOD zif_abapgit_object~deserialize.
 
+    DATA lx_file_error TYPE REF TO zcx_abapgit_exception.
     DATA: lr_data  TYPE REF TO data,
           lx_error TYPE REF TO cx_swb_exception.
 
@@ -136,7 +137,8 @@ CLASS zcl_abapgit_object_ddlx IMPLEMENTATION.
         " If the file doesn't exist that's ok, because previously
         " the source code was stored in the xml. We are downward compatible.
         <lg_source> = mo_files->read_string( 'asddlxs' ).
-      CATCH zcx_abapgit_exception ##NO_HANDLER.
+      CATCH zcx_abapgit_exception INTO lx_file_error.
+        lx_file_error->reraise_unless( zcx_abapgit_exception=>c_error_code-file_not_found ).
     ENDTRY.
 
     ASSIGN COMPONENT 'METADATA-VERSION' OF STRUCTURE <lg_data> TO <lg_version>.

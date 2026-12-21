@@ -376,6 +376,7 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
 
   METHOD zif_abapgit_object~deserialize.
 
+    DATA lx_file_error TYPE REF TO zcx_abapgit_exception.
 * package SEDD
 * package SDIC
 
@@ -392,7 +393,8 @@ CLASS zcl_abapgit_object_doma IMPLEMENTATION.
       " AFF/JSON deserialization
       TRY.
           lv_json = mo_files->read_raw( 'json' ).
-        CATCH zcx_abapgit_exception.
+        CATCH zcx_abapgit_exception INTO lx_file_error.
+          lx_file_error->reraise_unless( zcx_abapgit_exception=>c_error_code-file_not_found ).
       ENDTRY.
     ENDIF.
 

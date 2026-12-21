@@ -110,7 +110,7 @@ CLASS ltcl_check_package_exists DEFINITION FINAL FOR TESTING
     METHODS teardown.
     METHODS check
       RETURNING
-        VALUE(rx_missing) TYPE REF TO zcx_abapgit_package_missing.
+        VALUE(rx_missing) TYPE REF TO zcx_abapgit_exception.
 
     METHODS missing_everywhere FOR TESTING.
     METHODS missing_but_in_remote FOR TESTING.
@@ -134,23 +134,21 @@ CLASS ltcl_check_package_exists IMPLEMENTATION.
 
   METHOD check.
 
-    DATA lx_error TYPE REF TO zcx_abapgit_exception.
-
     TRY.
         zcl_abapgit_services_repo=>check_package_exists(
           iv_package = c_package
           it_remote  = mt_remote ).
-      CATCH zcx_abapgit_package_missing INTO rx_missing.
-        RETURN.
-      CATCH zcx_abapgit_exception INTO lx_error.
-        cl_abap_unit_assert=>fail( lx_error->get_text( ) ).
+      CATCH zcx_abapgit_exception INTO rx_missing.
+        cl_abap_unit_assert=>assert_equals(
+          act = rx_missing->mv_error_code
+          exp = zcx_abapgit_exception=>c_error_code-package_missing ).
     ENDTRY.
 
   ENDMETHOD.
 
   METHOD missing_everywhere.
 
-    DATA lx_missing TYPE REF TO zcx_abapgit_package_missing.
+    DATA lx_missing TYPE REF TO zcx_abapgit_exception.
 
     lx_missing = check( ).
 
@@ -188,7 +186,6 @@ CLASS ltcl_check_package_exists IMPLEMENTATION.
 
     DATA lo_transport TYPE REF TO ltd_empty_git_transport.
     DATA lv_branch    TYPE string.
-    DATA lx_missing   TYPE REF TO zcx_abapgit_package_missing.
     DATA lx_error     TYPE REF TO zcx_abapgit_exception.
 
     CREATE OBJECT lo_transport.
@@ -201,11 +198,11 @@ CLASS ltcl_check_package_exists IMPLEMENTATION.
             iv_package     = c_package
           CHANGING
             cv_branch_name = lv_branch ).
-        cl_abap_unit_assert=>fail( 'Expected zcx_abapgit_package_missing' ).
-      CATCH zcx_abapgit_package_missing INTO lx_missing.
-        cl_abap_unit_assert=>assert_bound( lx_missing ).
+        cl_abap_unit_assert=>fail( 'Expected missing package' ).
       CATCH zcx_abapgit_exception INTO lx_error.
-        cl_abap_unit_assert=>fail( lx_error->get_text( ) ).
+        cl_abap_unit_assert=>assert_equals(
+          act = lx_error->mv_error_code
+          exp = zcx_abapgit_exception=>c_error_code-package_missing ).
     ENDTRY.
 
   ENDMETHOD.

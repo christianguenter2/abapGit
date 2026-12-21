@@ -375,7 +375,9 @@ CLASS zcl_abapgit_objects_files IMPLEMENTATION.
 
     IF sy-subrc <> 0.
       IF iv_error = abap_true.
-        zcx_abapgit_exception=>raise( |File not found: { iv_filename }| ).
+        zcx_abapgit_exception=>raise(
+          iv_error_code = zcx_abapgit_exception=>c_error_code-file_not_found
+          iv_text       = |File not found: { iv_filename }| ).
       ELSE.
         RETURN.
       ENDIF.

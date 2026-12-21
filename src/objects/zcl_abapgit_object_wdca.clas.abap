@@ -262,6 +262,7 @@ CLASS zcl_abapgit_object_wdca IMPLEMENTATION.
 
   METHOD zif_abapgit_object~deserialize.
 
+    DATA lx_file_error TYPE REF TO zcx_abapgit_exception.
     DATA: ls_outline     TYPE wdy_cfg_outline_data,
           lt_data        TYPE wdy_cfg_persist_data_appl_tab,
           lt_config_appt TYPE TABLE OF wdy_config_appt,
@@ -303,8 +304,8 @@ CLASS zcl_abapgit_object_wdca IMPLEMENTATION.
           WHERE config_id   = ls_outline-config_id
             AND config_type = ls_outline-config_type
             AND config_var  = ls_outline-config_var.
-      CATCH zcx_abapgit_exception ##NO_HANDLER.
-        " File not found
+      CATCH zcx_abapgit_exception INTO lx_file_error.
+        lx_file_error->reraise_unless( zcx_abapgit_exception=>c_error_code-file_not_found ).
     ENDTRY.
 
 

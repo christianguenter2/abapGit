@@ -163,6 +163,8 @@ CLASS ltcl_error_code DEFINITION FOR TESTING DURATION SHORT RISK LEVEL HARMLESS 
       t100_with_code FOR TESTING,
       inherit_code FOR TESTING,
       override_code FOR TESTING.
+    METHODS handle_matching_code FOR TESTING RAISING cx_static_check.
+    METHODS propagate_other_code FOR TESTING.
 ENDCLASS.
 
 CLASS ltcl_error_code IMPLEMENTATION.
@@ -210,6 +212,30 @@ CLASS ltcl_error_code IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = mo_cut->mv_error_code
       exp = zcx_abapgit_exception=>c_error_code-file_not_found ).
+  ENDMETHOD.
+
+  METHOD handle_matching_code.
+    CREATE OBJECT mo_cut
+      EXPORTING
+        error_code = zcx_abapgit_exception=>c_error_code-file_not_found.
+
+    mo_cut->reraise_unless( zcx_abapgit_exception=>c_error_code-file_not_found ).
+  ENDMETHOD.
+
+  METHOD propagate_other_code.
+    DATA lx_error TYPE REF TO zcx_abapgit_exception.
+
+    CREATE OBJECT mo_cut
+      EXPORTING
+        error_code = zcx_abapgit_exception=>c_error_code-package_missing.
+
+    TRY.
+        mo_cut->reraise_unless( zcx_abapgit_exception=>c_error_code-file_not_found ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception INTO lx_error.
+        cl_abap_unit_assert=>assert_equals( act = lx_error
+                                            exp = mo_cut ).
+    ENDTRY.
   ENDMETHOD.
 
   METHOD override_code.

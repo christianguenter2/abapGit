@@ -240,6 +240,7 @@ CLASS zcl_abapgit_object_sots IMPLEMENTATION.
 
   METHOD zif_abapgit_object~deserialize.
 
+    DATA lx_file_error TYPE REF TO zcx_abapgit_exception.
     DATA: lt_sots    TYPE ty_sots_tt,
           lt_objects TYPE sotr_objects,
           lv_object  LIKE LINE OF lt_objects.
@@ -282,9 +283,8 @@ CLASS zcl_abapgit_object_sots IMPLEMENTATION.
               iv_extra = get_raw_text_filename( <ls_entry> )
               iv_ext   = 'txt' ).
 
-          CATCH zcx_abapgit_exception.
-            " Most probably file not found -> ignore
-            CONTINUE.
+          CATCH zcx_abapgit_exception INTO lx_file_error.
+            lx_file_error->reraise_unless( zcx_abapgit_exception=>c_error_code-file_not_found ).
         ENDTRY.
 
       ENDLOOP.
