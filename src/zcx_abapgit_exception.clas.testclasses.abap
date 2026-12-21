@@ -128,6 +128,7 @@ CLASS ltcl_general IMPLEMENTATION.
     given_the_text( gs_test_data-text ).
     when_instantiated_using_raise( ).
     then_the_text_should_equal( gs_test_data-text ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mv_error_code ).
   ENDMETHOD.
 
   METHOD no_text.
@@ -151,6 +152,84 @@ CLASS ltcl_general IMPLEMENTATION.
 
     then_the_text_should_equal( lx_previous->get_text( ) ).
     then_the_prev_exc_should_equal( lx_previous ).
+    cl_abap_unit_assert=>assert_initial( mo_cut->mv_error_code ).
+  ENDMETHOD.
+ENDCLASS.
+
+CLASS ltcl_error_code DEFINITION FOR TESTING DURATION SHORT RISK LEVEL HARMLESS INHERITING FROM ltcl_base.
+  PRIVATE SECTION.
+    METHODS:
+      raise_with_code FOR TESTING,
+      t100_with_code FOR TESTING,
+      inherit_code FOR TESTING,
+      override_code FOR TESTING.
+ENDCLASS.
+
+CLASS ltcl_error_code IMPLEMENTATION.
+  METHOD raise_with_code.
+    TRY.
+        zcx_abapgit_exception=>raise(
+          iv_text       = gs_test_data-text
+          iv_error_code = zcx_abapgit_exception=>c_error_code-file_not_found ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception INTO mo_cut.
+        cl_abap_unit_assert=>assert_equals(
+          act = mo_cut->mv_error_code
+          exp = zcx_abapgit_exception=>c_error_code-file_not_found ).
+        then_the_text_should_equal( gs_test_data-text ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD t100_with_code.
+    DATA lv_text TYPE string.
+
+    TRY.
+        MESSAGE e001(00) WITH 'Package' INTO lv_text.
+        zcx_abapgit_exception=>raise_t100(
+          iv_error_code = zcx_abapgit_exception=>c_error_code-package_missing ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception INTO mo_cut.
+        cl_abap_unit_assert=>assert_equals(
+          act = mo_cut->mv_error_code
+          exp = zcx_abapgit_exception=>c_error_code-package_missing ).
+        then_the_text_should_equal( lv_text ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD inherit_code.
+    DATA lx_previous TYPE REF TO zcx_abapgit_exception.
+
+    CREATE OBJECT lx_previous
+      EXPORTING
+        error_code = zcx_abapgit_exception=>c_error_code-file_not_found.
+
+    given_the_previous_exception( lx_previous ).
+    when_inst_usng_raise_with_text( ).
+
+    then_the_prev_exc_should_equal( lx_previous ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_cut->mv_error_code
+      exp = zcx_abapgit_exception=>c_error_code-file_not_found ).
+  ENDMETHOD.
+
+  METHOD override_code.
+    DATA lx_previous TYPE REF TO zcx_abapgit_exception.
+
+    CREATE OBJECT lx_previous
+      EXPORTING
+        error_code = zcx_abapgit_exception=>c_error_code-file_not_found.
+
+    TRY.
+        zcx_abapgit_exception=>raise_with_text(
+          ix_previous   = lx_previous
+          iv_error_code = zcx_abapgit_exception=>c_error_code-package_missing ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception INTO mo_cut.
+        then_the_prev_exc_should_equal( lx_previous ).
+        cl_abap_unit_assert=>assert_equals(
+          act = mo_cut->mv_error_code
+          exp = zcx_abapgit_exception=>c_error_code-package_missing ).
+    ENDTRY.
   ENDMETHOD.
 ENDCLASS.
 

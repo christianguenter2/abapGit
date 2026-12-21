@@ -8,6 +8,15 @@ CLASS zcx_abapgit_exception DEFINITION
 
     INTERFACES if_t100_message .
 
+    TYPES ty_error_code TYPE c LENGTH 30.
+
+    CONSTANTS:
+      BEGIN OF c_error_code,
+        package_missing    TYPE ty_error_code VALUE 'PACKAGE_MISSING',
+        file_not_found     TYPE ty_error_code VALUE 'FILE_NOT_FOUND',
+        type_not_supported TYPE ty_error_code VALUE 'TYPE_NOT_SUPPORTED',
+      END OF c_error_code.
+
     TYPES:
       BEGIN OF ty_scr_info,
         program TYPE progname,
@@ -36,6 +45,7 @@ CLASS zcx_abapgit_exception DEFINITION
     DATA msgv2 TYPE symsgv READ-ONLY .
     DATA msgv3 TYPE symsgv READ-ONLY .
     DATA msgv4 TYPE symsgv READ-ONLY .
+    DATA mv_error_code TYPE ty_error_code READ-ONLY.
     DATA mv_longtext TYPE string READ-ONLY.
     DATA mt_callstack TYPE abap_callstack READ-ONLY.
     DATA mi_log TYPE REF TO zif_abapgit_log READ-ONLY.
@@ -46,13 +56,15 @@ CLASS zcx_abapgit_exception DEFINITION
     "! @parameter ix_previous | Previous exception
     "! @parameter ii_log | Log
     "! @parameter iv_longtext | Longtext
+    "! @parameter iv_error_code | If initial, inherit the previous abapGit exception's code
     "! @raising zcx_abapgit_exception | Exception
     CLASS-METHODS raise
       IMPORTING
-        !iv_text     TYPE clike
-        !ix_previous TYPE REF TO cx_root OPTIONAL
-        !ii_log      TYPE REF TO zif_abapgit_log OPTIONAL
-        !iv_longtext TYPE csequence OPTIONAL
+        !iv_text       TYPE clike
+        !ix_previous   TYPE REF TO cx_root OPTIONAL
+        !ii_log        TYPE REF TO zif_abapgit_log OPTIONAL
+        !iv_longtext   TYPE csequence OPTIONAL
+        !iv_error_code TYPE ty_error_code OPTIONAL
       RAISING
         zcx_abapgit_exception .
     "! Raise exception with T100 message
@@ -68,40 +80,45 @@ CLASS zcx_abapgit_exception DEFINITION
     "! @parameter ii_log | Log
     "! @parameter ix_previous | Previous exception
     "! @parameter iv_longtext | Longtext
+    "! @parameter iv_error_code | If initial, inherit the previous abapGit exception's code
     "! @raising zcx_abapgit_exception | Exception
     CLASS-METHODS raise_t100
       IMPORTING
-        !iv_msgid    TYPE symsgid DEFAULT sy-msgid
-        !iv_msgno    TYPE symsgno DEFAULT sy-msgno
-        !iv_msgv1    TYPE symsgv DEFAULT sy-msgv1
-        !iv_msgv2    TYPE symsgv DEFAULT sy-msgv2
-        !iv_msgv3    TYPE symsgv DEFAULT sy-msgv3
-        !iv_msgv4    TYPE symsgv DEFAULT sy-msgv4
-        !ii_log      TYPE REF TO zif_abapgit_log OPTIONAL
-        !ix_previous TYPE REF TO cx_root OPTIONAL
-        !iv_longtext TYPE csequence OPTIONAL
+        !iv_msgid      TYPE symsgid DEFAULT sy-msgid
+        !iv_msgno      TYPE symsgno DEFAULT sy-msgno
+        !iv_msgv1      TYPE symsgv DEFAULT sy-msgv1
+        !iv_msgv2      TYPE symsgv DEFAULT sy-msgv2
+        !iv_msgv3      TYPE symsgv DEFAULT sy-msgv3
+        !iv_msgv4      TYPE symsgv DEFAULT sy-msgv4
+        !ii_log        TYPE REF TO zif_abapgit_log OPTIONAL
+        !ix_previous   TYPE REF TO cx_root OPTIONAL
+        !iv_longtext   TYPE csequence OPTIONAL
+        !iv_error_code TYPE ty_error_code OPTIONAL
       RAISING
         zcx_abapgit_exception .
     "! Raise with text from previous exception
     "! @parameter ix_previous | Previous exception
     "! @parameter iv_longtext | Longtext
+    "! @parameter iv_error_code | If initial, inherit the previous abapGit exception's code
     "! @raising zcx_abapgit_exception | Exception
     CLASS-METHODS raise_with_text
       IMPORTING
-        !ix_previous TYPE REF TO cx_root
-        !iv_longtext TYPE csequence OPTIONAL
+        !ix_previous   TYPE REF TO cx_root
+        !iv_longtext   TYPE csequence OPTIONAL
+        !iv_error_code TYPE ty_error_code OPTIONAL
       RAISING
         zcx_abapgit_exception .
     METHODS constructor
       IMPORTING
-        !textid   LIKE if_t100_message=>t100key OPTIONAL
-        !previous LIKE previous OPTIONAL
-        !log      TYPE REF TO zif_abapgit_log OPTIONAL
-        !msgv1    TYPE symsgv OPTIONAL
-        !msgv2    TYPE symsgv OPTIONAL
-        !msgv3    TYPE symsgv OPTIONAL
-        !msgv4    TYPE symsgv OPTIONAL
-        !longtext TYPE csequence OPTIONAL .
+        !textid     LIKE if_t100_message=>t100key OPTIONAL
+        !previous   LIKE previous OPTIONAL
+        !log        TYPE REF TO zif_abapgit_log OPTIONAL
+        !msgv1      TYPE symsgv OPTIONAL
+        !msgv2      TYPE symsgv OPTIONAL
+        !msgv3      TYPE symsgv OPTIONAL
+        !msgv4      TYPE symsgv OPTIONAL
+        !longtext   TYPE csequence OPTIONAL
+        !error_code TYPE ty_error_code OPTIONAL .
 
     METHODS get_source_position
         REDEFINITION .
@@ -145,7 +162,19 @@ CLASS zcx_abapgit_exception IMPLEMENTATION.
 
   METHOD constructor ##ADT_SUPPRESS_GENERATION.
 
+    DATA lx_previous TYPE REF TO zcx_abapgit_exception.
+
     super->constructor( previous = previous ).
+
+    mv_error_code = error_code.
+    IF mv_error_code IS INITIAL AND previous IS BOUND.
+      TRY.
+          lx_previous ?= previous.
+          mv_error_code = lx_previous->mv_error_code.
+        CATCH cx_sy_move_cast_error ##NO_HANDLER.
+          " Exceptions outside abapGit have no error code to inherit
+      ENDTRY.
+    ENDIF.
 
     me->msgv1 = msgv1.
     me->msgv2 = msgv2.
@@ -333,9 +362,10 @@ CLASS zcx_abapgit_exception IMPLEMENTATION.
     ENDIF.
 
     raise_t100(
-      ii_log      = ii_log
-      ix_previous = ix_previous
-      iv_longtext = iv_longtext ).
+      ii_log        = ii_log
+      ix_previous   = ix_previous
+      iv_longtext   = iv_longtext
+      iv_error_code = iv_error_code ).
 
   ENDMETHOD.
 
@@ -356,22 +386,24 @@ CLASS zcx_abapgit_exception IMPLEMENTATION.
 
     RAISE EXCEPTION TYPE zcx_abapgit_exception
       EXPORTING
-        textid   = ls_t100_key
-        log      = ii_log
-        msgv1    = iv_msgv1
-        msgv2    = iv_msgv2
-        msgv3    = iv_msgv3
-        msgv4    = iv_msgv4
-        previous = ix_previous
-        longtext = iv_longtext.
+        textid     = ls_t100_key
+        log        = ii_log
+        msgv1      = iv_msgv1
+        msgv2      = iv_msgv2
+        msgv3      = iv_msgv3
+        msgv4      = iv_msgv4
+        previous   = ix_previous
+        longtext   = iv_longtext
+        error_code = iv_error_code.
   ENDMETHOD.
 
 
   METHOD raise_with_text.
     raise(
-      iv_text     = ix_previous->get_text( )
-      ix_previous = ix_previous
-      iv_longtext = iv_longtext ).
+      iv_text       = ix_previous->get_text( )
+      ix_previous   = ix_previous
+      iv_longtext   = iv_longtext
+      iv_error_code = iv_error_code ).
   ENDMETHOD.
 
 
