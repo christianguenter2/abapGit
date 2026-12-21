@@ -18,7 +18,8 @@ FUNCTION z_abapgit_serialize_batch.
         lt_results     TYPE zcl_abapgit_serialize=>ty_parallel_results,
         ls_result      LIKE LINE OF lt_results,
         lx_error       TYPE REF TO zcx_abapgit_exception,
-        ls_i18n_params TYPE zif_abapgit_definitions=>ty_i18n_params.
+        ls_i18n_params TYPE zif_abapgit_definitions=>ty_i18n_params,
+        lv_all_mlo     TYPE abap_bool.
 
   FIELD-SYMBOLS <ls_object> LIKE LINE OF lt_objects.
 
@@ -32,11 +33,17 @@ FUNCTION z_abapgit_serialize_batch.
   ls_i18n_params-use_lxe               = iv_use_lxe.
   ls_i18n_params-translation_languages = it_translation_langs.
 
+  lv_all_mlo = boolc( lt_objects IS NOT INITIAL ).
   LOOP AT lt_objects ASSIGNING <ls_object>.
     APPEND <ls_object>-tadir TO lt_tadir.
+    IF <ls_object>-main_language_only = abap_false.
+      lv_all_mlo = abap_false.
+    ENDIF.
   ENDLOOP.
   TRY.
-      zcl_abapgit_longtexts=>preload( lt_tadir ).
+      zcl_abapgit_longtexts=>preload(
+        it_tadir              = lt_tadir
+        iv_main_language_only = lv_all_mlo ).
 
       LOOP AT lt_objects ASSIGNING <ls_object>.
         CLEAR ls_result.
