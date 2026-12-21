@@ -78,6 +78,14 @@ CLASS zcl_abapgit_object_tabl DEFINITION
         !cs_internal TYPE zif_abapgit_object_tabl=>ty_internal
       RAISING
         zcx_abapgit_exception .
+    METHODS read_tabl
+      IMPORTING
+        !iv_name     TYPE ddobjname
+      EXPORTING
+        !ev_active   TYPE abap_bool
+        !es_internal TYPE zif_abapgit_object_tabl=>ty_internal
+      RAISING
+        zcx_abapgit_exception .
 ENDCLASS.
 
 
@@ -315,6 +323,8 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
 
   METHOD deserialize_indexes.
 
+    CONSTANTS lc_no_log TYPE sy-tabix VALUE -2.
+
     DATA:
       lv_name      TYPE ddobjname,
       lv_subrc     TYPE sy-subrc,
@@ -323,20 +333,26 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
       ls_dd17v     LIKE LINE OF is_internal-dd17v,
       lt_secondary LIKE is_internal-dd17v.
 
+    IF is_internal-dd02v-tabclass = 'INTTAB' OR is_internal-dd02v-tabclass = 'APPEND'.
+      RETURN.
+    ENDIF.
+
     lv_name = ms_item-obj_name.
 
     " Get existing indexes and drop the ones that are not included in remote
-    CALL FUNCTION 'DDIF_TABL_GET'
+    CALL FUNCTION 'DD_TBIX_GET'
       EXPORTING
-        name          = lv_name
+        get_state     = 'M'
         langu         = mv_language
+        prid          = lc_no_log
+        tabl_name     = lv_name
       TABLES
-        dd12v_tab     = lt_dd12v_db
+        dd12v_tab_a   = lt_dd12v_db
       EXCEPTIONS
-        illegal_input = 1
+        illegal_value = 1
         OTHERS        = 2.
     IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise( 'error from DDIF_TABL_GET' ).
+      zcx_abapgit_exception=>raise( 'error from DD_TBIX_GET' ).
     ENDIF.
 
     LOOP AT lt_dd12v_db INTO ls_dd12v.
@@ -846,10 +862,205 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD read_tabl.
+
+    TYPES:
+      BEGIN OF ty_dd_text,
+        name TYPE ddobjname,
+        text TYPE ddtext,
+      END OF ty_dd_text.
+
+    CONSTANTS lc_no_log TYPE sy-tabix VALUE -2.
+
+    DATA: lv_tabname   TYPE dd02l-tabname,
+          ls_get_state TYPE dctabdget,
+          ls_got_state TYPE dctabdget,
+          lv_withtext  TYPE ddrefstruc-bool,
+          ls_dd09v     TYPE dd09v,
+          lt_inc_tabs  TYPE STANDARD TABLE OF dd02l-tabname WITH DEFAULT KEY,
+          lt_inc_views TYPE STANDARD TABLE OF dd25l-viewname WITH DEFAULT KEY,
+          lt_tab_texts TYPE STANDARD TABLE OF ty_dd_text WITH DEFAULT KEY,
+          lt_vw_texts  TYPE STANDARD TABLE OF ty_dd_text WITH DEFAULT KEY,
+          ls_dd_text   TYPE ty_dd_text.
+
+    FIELD-SYMBOLS <ls_dd03p> TYPE dd03p.
+
+    CLEAR: ev_active, es_internal.
+
+    lv_tabname = iv_name.
+    ls_get_state-tabd = 'A'.
+    IF mv_language IS NOT INITIAL.
+      lv_withtext = abap_true.
+    ENDIF.
+
+    CALL FUNCTION 'DD_TABD_GET'
+      EXPORTING
+        get_state      = ls_get_state
+        langu          = mv_language
+        prid           = lc_no_log
+        tabl_name      = lv_tabname
+        withtext       = lv_withtext
+        add_typeinfo   = space
+      IMPORTING
+        dd02v_wa_a     = es_internal-dd02v
+        got_state      = ls_got_state
+      TABLES
+        dd03p_tab_a    = es_internal-dd03p
+        dd05m_tab_a    = es_internal-dd05m
+        dd08v_tab_a    = es_internal-dd08v
+        dd35v_tab_a    = es_internal-dd35v
+        dd36m_tab_a    = es_internal-dd36m
+      EXCEPTIONS
+        access_failure = 1
+        OTHERS         = 2.
+    IF sy-subrc <> 0.
+      zcx_abapgit_exception=>raise( 'error from DD_TABD_GET' ).
+    ENDIF.
+
+    IF ls_got_state-tbhd <> 'A'.
+      RETURN.
+    ENDIF.
+
+    ev_active = abap_true.
+
+    " Only transparent tables have database indexes.
+    " Also skips DDIF_TABL_GET's DB_GET_INDEXES call whose only output (dbindex)
+    " is cleared during serialization.
+    IF es_internal-dd02v-tabclass = 'TRANSP'.
+      CALL FUNCTION 'DD_TBIX_GET'
+        EXPORTING
+          get_state     = 'A'
+          langu         = mv_language
+          prid          = lc_no_log
+          tabl_name     = lv_tabname
+          withtext      = lv_withtext
+        TABLES
+          dd12v_tab_a   = es_internal-dd12v
+          dd17v_tab_a   = es_internal-dd17v
+        EXCEPTIONS
+          illegal_value = 1
+          OTHERS        = 2.
+      IF sy-subrc <> 0.
+        zcx_abapgit_exception=>raise( 'error from DD_TBIX_GET' ).
+      ENDIF.
+    ENDIF.
+
+    " Always read technical settings to preserve legacy DD09L rows on INTTAB/APPEND
+    CALL FUNCTION 'DD_TABT_GET'
+      EXPORTING
+        get_state     = 'A'
+        prid          = lc_no_log
+        tabl_name     = lv_tabname
+      IMPORTING
+        dd09l_wa_a    = ls_dd09v
+      EXCEPTIONS
+        illegal_value = 1
+        op_failure    = 2
+        OTHERS        = 3.
+    IF sy-subrc <> 0.
+      zcx_abapgit_exception=>raise( 'error from DD_TABT_GET' ).
+    ENDIF.
+    MOVE-CORRESPONDING ls_dd09v TO es_internal-dd09l.
+
+    " Normalize fields (matching DDIF_TABL_GET Normalize_fields) and drop nested /
+    " expanded .INCLUDE fields before DD_INT_DD03P_ACCUMULATE so we do not look up
+    " data elements, domains, or texts for fields that clear_dd03p_fields discards.
+    LOOP AT es_internal-dd03p ASSIGNING <ls_dd03p>.
+      IF <ls_dd03p>-precfield IS NOT INITIAL
+          AND <ls_dd03p>-fieldname <> '.INCLUDE'
+          AND <ls_dd03p>-fieldname(7) <> '.INCLU-'.
+        CLEAR <ls_dd03p>-precfield.
+      ENDIF.
+      IF <ls_dd03p>-checktable = '*'.
+        CLEAR <ls_dd03p>-checktable.
+      ENDIF.
+      IF <ls_dd03p>-adminfield IS INITIAL.
+        <ls_dd03p>-adminfield = '0'.
+      ENDIF.
+    ENDLOOP.
+
+    DELETE es_internal-dd03p WHERE depth <> '00' OR adminfield <> '0'.
+
+    IF es_internal-dd03p IS NOT INITIAL.
+      SORT es_internal-dd03p BY position.
+
+      " Pass langu = space so DD_INT_DD03P_ACCUMULATE does not query DD04T/DD02T/DD40T/DD25T
+      " for regular fields whose texts are cleared; load DDTEXT only for include/append rows.
+      CALL FUNCTION 'DD_INT_DD03P_ACCUMULATE'
+        EXPORTING
+          langu      = space
+          all_fields = abap_true
+          prid       = lc_no_log
+        TABLES
+          dd03p_tab  = es_internal-dd03p
+        EXCEPTIONS
+          op_failure = 1
+          OTHERS     = 2.
+      IF sy-subrc <> 0.
+        zcx_abapgit_exception=>raise( 'error from DD_INT_DD03P_ACCUMULATE' ).
+      ENDIF.
+
+      IF mv_language IS NOT INITIAL.
+        LOOP AT es_internal-dd03p ASSIGNING <ls_dd03p>.
+          IF <ls_dd03p>-precfield IS NOT INITIAL
+              AND ( <ls_dd03p>-fieldname = '.INCLUDE'
+              OR <ls_dd03p>-fieldname = '.APPEND'
+              OR <ls_dd03p>-fieldname(7) = '.INCLU-' ).
+            IF <ls_dd03p>-mask(1) = 'V'.
+              APPEND <ls_dd03p>-precfield TO lt_inc_views.
+            ELSE.
+              APPEND <ls_dd03p>-precfield TO lt_inc_tabs.
+            ENDIF.
+          ENDIF.
+        ENDLOOP.
+
+        IF lt_inc_tabs IS NOT INITIAL.
+          SELECT tabname ddtext FROM dd02t INTO TABLE lt_tab_texts
+            FOR ALL ENTRIES IN lt_inc_tabs
+            WHERE tabname    = lt_inc_tabs-table_line
+              AND ddlanguage = mv_language
+              AND as4local   = 'A'. "#EC CI_SUBRC
+          SORT lt_tab_texts BY name.
+        ENDIF.
+
+        IF lt_inc_views IS NOT INITIAL.
+          SELECT viewname ddtext FROM dd25t INTO TABLE lt_vw_texts
+            FOR ALL ENTRIES IN lt_inc_views
+            WHERE viewname   = lt_inc_views-table_line
+              AND ddlanguage = mv_language
+              AND as4local   = 'A'. "#EC CI_SUBRC
+          SORT lt_vw_texts BY name.
+        ENDIF.
+
+        IF lt_tab_texts IS NOT INITIAL OR lt_vw_texts IS NOT INITIAL.
+          LOOP AT es_internal-dd03p ASSIGNING <ls_dd03p>.
+            IF <ls_dd03p>-precfield IS NOT INITIAL
+                AND ( <ls_dd03p>-fieldname = '.INCLUDE'
+                OR <ls_dd03p>-fieldname = '.APPEND'
+                OR <ls_dd03p>-fieldname(7) = '.INCLU-' ).
+              IF <ls_dd03p>-mask(1) = 'V'.
+                READ TABLE lt_vw_texts INTO ls_dd_text
+                  WITH KEY name = <ls_dd03p>-precfield BINARY SEARCH.
+              ELSE.
+                READ TABLE lt_tab_texts INTO ls_dd_text
+                  WITH KEY name = <ls_dd03p>-precfield BINARY SEARCH.
+              ENDIF.
+              IF sy-subrc = 0.
+                <ls_dd03p>-ddtext = ls_dd_text-text.
+              ENDIF.
+            ENDIF.
+          ENDLOOP.
+        ENDIF.
+      ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_object~serialize.
 
     DATA: lv_name     TYPE ddobjname,
-          lv_state    TYPE ddgotstate,
+          lv_active   TYPE abap_bool,
           ls_internal TYPE zif_abapgit_object_tabl=>ty_internal,
           lv_index    LIKE sy-index.
 
@@ -864,31 +1075,15 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
 
     lv_name = ms_item-obj_name.
 
-    CALL FUNCTION 'DDIF_TABL_GET'
+    read_tabl(
       EXPORTING
-        name          = lv_name
-        langu         = mv_language
+        iv_name     = lv_name
       IMPORTING
-        gotstate      = lv_state
-        dd02v_wa      = ls_internal-dd02v
-        dd09l_wa      = ls_internal-dd09l
-      TABLES
-        dd03p_tab     = ls_internal-dd03p
-        dd05m_tab     = ls_internal-dd05m
-        dd08v_tab     = ls_internal-dd08v
-        dd12v_tab     = ls_internal-dd12v
-        dd17v_tab     = ls_internal-dd17v
-        dd35v_tab     = ls_internal-dd35v
-        dd36m_tab     = ls_internal-dd36m
-      EXCEPTIONS
-        illegal_input = 1
-        OTHERS        = 2.
-    IF sy-subrc <> 0.
-      zcx_abapgit_exception=>raise( 'error from DDIF_TABL_GET' ).
-    ENDIF.
+        ev_active   = lv_active
+        es_internal = ls_internal ).
 
     " Check if any active version was returned
-    IF lv_state <> 'A'.
+    IF lv_active = abap_false.
       RETURN.
     ENDIF.
 
@@ -990,7 +1185,9 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
       io_i18n_params = mo_i18n_params
       ii_xml         = io_xml ).
 
-    serialize_idoc_segment( CHANGING cs_internal = ls_internal ).
+    IF ls_internal-dd02v-tabclass = 'INTTAB'.
+      serialize_idoc_segment( CHANGING cs_internal = ls_internal ).
+    ENDIF.
 
     ls_internal-extras = read_extras(
       iv_tabname = lv_name
