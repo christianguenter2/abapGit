@@ -46,26 +46,58 @@ CLASS zcl_abapgit_stage_logic IMPLEMENTATION.
 
   METHOD remove_identical.
 
-    DATA: lv_index  TYPE i,
-          ls_remote LIKE LINE OF cs_files-remote.
+    TYPES:
+      BEGIN OF ty_remote_idx,
+        path     TYPE string,
+        filename TYPE string,
+        sha1     TYPE zif_abapgit_git_definitions=>ty_sha1,
+        matched  TYPE abap_bool,
+      END OF ty_remote_idx.
 
-    FIELD-SYMBOLS: <ls_local> LIKE LINE OF cs_files-local.
+    DATA: lt_remote_idx  TYPE HASHED TABLE OF ty_remote_idx WITH UNIQUE KEY path filename,
+          ls_remote_idx  TYPE ty_remote_idx,
+          lt_local_kept  LIKE cs_files-local,
+          lt_remote_kept LIKE cs_files-remote.
 
-    SORT cs_files-remote BY path filename.
+    FIELD-SYMBOLS: <ls_local>      LIKE LINE OF cs_files-local,
+                   <ls_remote>     LIKE LINE OF cs_files-remote,
+                   <ls_remote_idx> TYPE ty_remote_idx.
+
+    LOOP AT cs_files-remote ASSIGNING <ls_remote>.
+      ls_remote_idx-path     = <ls_remote>-path.
+      ls_remote_idx-filename = <ls_remote>-filename.
+      ls_remote_idx-sha1     = <ls_remote>-sha1.
+      ls_remote_idx-matched  = abap_false.
+      INSERT ls_remote_idx INTO TABLE lt_remote_idx.
+    ENDLOOP.
 
     LOOP AT cs_files-local ASSIGNING <ls_local>.
-      lv_index = sy-tabix.
-
-      READ TABLE cs_files-remote INTO ls_remote
-        WITH KEY path = <ls_local>-file-path filename = <ls_local>-file-filename
-        BINARY SEARCH.
-      IF sy-subrc = 0.
-        DELETE cs_files-remote INDEX sy-tabix.
-        IF ls_remote-sha1 = <ls_local>-file-sha1.
-          DELETE cs_files-local INDEX lv_index.
+      READ TABLE lt_remote_idx ASSIGNING <ls_remote_idx>
+        WITH TABLE KEY path     = <ls_local>-file-path
+                       filename = <ls_local>-file-filename.
+      IF sy-subrc = 0 AND <ls_remote_idx>-matched = abap_false.
+        <ls_remote_idx>-matched = abap_true.
+        IF <ls_remote_idx>-sha1 <> <ls_local>-file-sha1.
+          APPEND <ls_local> TO lt_local_kept.
         ENDIF.
+      ELSE.
+        APPEND <ls_local> TO lt_local_kept.
       ENDIF.
     ENDLOOP.
+
+    LOOP AT cs_files-remote ASSIGNING <ls_remote>.
+      READ TABLE lt_remote_idx ASSIGNING <ls_remote_idx>
+        WITH TABLE KEY path     = <ls_remote>-path
+                       filename = <ls_remote>-filename.
+      IF sy-subrc = 0 AND <ls_remote_idx>-matched = abap_true.
+        CLEAR <ls_remote_idx>-matched.
+      ELSE.
+        APPEND <ls_remote> TO lt_remote_kept.
+      ENDIF.
+    ENDLOOP.
+
+    cs_files-local  = lt_local_kept.
+    cs_files-remote = lt_remote_kept.
 
   ENDMETHOD.
 
@@ -115,7 +147,9 @@ CLASS zcl_abapgit_stage_logic IMPLEMENTATION.
   METHOD zif_abapgit_stage_logic~get.
 
     " Getting REMOTE before LOCAL is critical to ensure that DATA config is loaded first
-    rs_files-remote = ii_repo_online->get_files_remote( ii_obj_filter ).
+    rs_files-remote = ii_repo_online->get_files_remote(
+      ii_obj_filter   = ii_obj_filter
+      iv_ignore_files = abap_true ).
 
     IF ii_obj_filter IS INITIAL.
       rs_files-local = ii_repo_online->get_files_local( ).
@@ -123,8 +157,11 @@ CLASS zcl_abapgit_stage_logic IMPLEMENTATION.
       rs_files-local = ii_repo_online->get_files_local_filtered( ii_obj_filter ).
     ENDIF.
 
-    rs_files-status = zcl_abapgit_repo_status=>calculate( ii_repo       = ii_repo_online
-                                                          ii_obj_filter = ii_obj_filter ).
+    rs_files-status = zcl_abapgit_repo_status=>calculate(
+      ii_repo       = ii_repo_online
+      ii_obj_filter = ii_obj_filter
+      it_local      = rs_files-local
+      it_remote     = rs_files-remote ).
 
     remove_identical( CHANGING cs_files = rs_files ).
     remove_ignored( EXPORTING ii_repo  = ii_repo_online
