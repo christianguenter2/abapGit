@@ -20,6 +20,8 @@ CLASS zcl_abapgit_serialize DEFINITION
       END OF ty_parallel_result,
       ty_parallel_results TYPE STANDARD TABLE OF ty_parallel_result WITH DEFAULT KEY.
 
+    EVENTS parallel_started.
+
     METHODS constructor
       IMPORTING
         !io_dot_abapgit    TYPE REF TO zcl_abapgit_dot_abapgit OPTIONAL
@@ -35,18 +37,20 @@ CLASS zcl_abapgit_serialize DEFINITION
         !it_tadir            TYPE zif_abapgit_definitions=>ty_tadir_tt
         !ii_log              TYPE REF TO zif_abapgit_log OPTIONAL
         !iv_force_sequential TYPE abap_bool DEFAULT abap_false
+        !iv_prefetch_wave    TYPE abap_bool DEFAULT abap_false
       RETURNING
         VALUE(rt_files)      TYPE zif_abapgit_definitions=>ty_files_item_tt
       RAISING
         zcx_abapgit_exception .
     METHODS files_local
       IMPORTING
-        !iv_package     TYPE devclass
-        !ii_log         TYPE REF TO zif_abapgit_log
-        !it_filter      TYPE zif_abapgit_definitions=>ty_tadir_tt OPTIONAL
-        !ii_data_config TYPE REF TO zif_abapgit_data_config OPTIONAL
+        !iv_package       TYPE devclass
+        !ii_log           TYPE REF TO zif_abapgit_log
+        !it_filter        TYPE zif_abapgit_definitions=>ty_tadir_tt OPTIONAL
+        !ii_data_config   TYPE REF TO zif_abapgit_data_config OPTIONAL
+        !iv_prefetch_wave TYPE abap_bool DEFAULT abap_false
       RETURNING
-        VALUE(rt_files) TYPE zif_abapgit_definitions=>ty_files_item_tt
+        VALUE(rt_files)   TYPE zif_abapgit_definitions=>ty_files_item_tt
       RAISING
         zcx_abapgit_exception .
   PROTECTED SECTION.
@@ -70,6 +74,8 @@ CLASS zcl_abapgit_serialize DEFINITION
 
     CONSTANTS c_min_batch_size TYPE i VALUE 4.
     CONSTANTS c_max_batch_size TYPE i VALUE 20.
+    " Cap for the first-wave batches: the stall timeout grows with the batch size (c_wait_seconds per object)
+    CONSTANTS c_max_prefetch_batch_size TYPE i VALUE 40.
     " Gives up when no task finishes for this long per object of the largest outstanding task
     CONSTANTS c_wait_seconds TYPE i VALUE 120.
 
@@ -160,11 +166,12 @@ CLASS zcl_abapgit_serialize DEFINITION
         zcx_abapgit_exception .
     METHODS add_objects
       IMPORTING
-        !iv_package TYPE devclass
-        !ii_log     TYPE REF TO zif_abapgit_log
-        !it_filter  TYPE zif_abapgit_definitions=>ty_tadir_tt OPTIONAL
+        !iv_package       TYPE devclass
+        !ii_log           TYPE REF TO zif_abapgit_log
+        !it_filter        TYPE zif_abapgit_definitions=>ty_tadir_tt OPTIONAL
+        !iv_prefetch_wave TYPE abap_bool DEFAULT abap_false
       CHANGING
-        !ct_files   TYPE zif_abapgit_definitions=>ty_files_item_tt
+        !ct_files         TYPE zif_abapgit_definitions=>ty_files_item_tt
       RAISING
         zcx_abapgit_exception .
     METHODS determine_rfc_server_group
@@ -342,7 +349,8 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
       iv_package          = iv_package
       it_tadir            = lt_tadir
       ii_log              = ii_log
-      iv_force_sequential = lv_force ).
+      iv_force_sequential = lv_force
+      iv_prefetch_wave    = iv_prefetch_wave ).
     APPEND LINES OF lt_found TO ct_files.
 
   ENDMETHOD.
@@ -510,11 +518,12 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
 
     add_objects(
       EXPORTING
-        iv_package = iv_package
-        ii_log     = ii_log
-        it_filter  = it_filter
+        iv_package       = iv_package
+        ii_log           = ii_log
+        it_filter        = it_filter
+        iv_prefetch_wave = iv_prefetch_wave
       CHANGING
-        ct_files   = rt_files ).
+        ct_files         = rt_files ).
 
 *   Call postprocessing
     li_exit = zcl_abapgit_exit=>get_instance( ).
@@ -947,14 +956,17 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
 
 * serializes only objects
 
-    DATA: lv_max        TYPE i,
-          lv_count      TYPE i,
-          lv_index      TYPE i,
-          lv_batch_size TYPE i,
-          lt_batch      TYPE ty_parallel_objects,
-          li_progress   TYPE REF TO zif_abapgit_progress,
-          lo_timer      TYPE REF TO zcl_abapgit_timer,
-          lt_tadir      TYPE zif_abapgit_definitions=>ty_tadir_tt.
+    DATA: lv_max                TYPE i,
+          lv_count              TYPE i,
+          lv_index              TYPE i,
+          lv_batch_size         TYPE i,
+          lv_first_wave_batches TYPE i,
+          lv_parallel_notified  TYPE abap_bool,
+          lv_parallel_started   TYPE abap_bool,
+          lt_batch              TYPE ty_parallel_objects,
+          li_progress           TYPE REF TO zif_abapgit_progress,
+          lo_timer              TYPE REF TO zcl_abapgit_timer,
+          lt_tadir              TYPE zif_abapgit_definitions=>ty_tadir_tt.
 
     FIELD-SYMBOLS <ls_tadir> LIKE LINE OF it_tadir.
 
@@ -979,6 +991,14 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
     lv_count = lines( lt_tadir ).
     lv_batch_size = determine_batch_size( iv_count     = lv_count
                                           iv_processes = lv_max ).
+    IF iv_prefetch_wave = abap_true AND lv_max > 1 AND lv_count > 2.
+      " Dispatch roughly half the workload in the first wave so parallel workers stay busy
+      " while a parallel_started listener (e.g. remote fetch) runs in the main process
+      lv_batch_size = nmax( val1 = lv_batch_size
+                            val2 = lv_count DIV ( 2 * lv_max ) ).
+      lv_batch_size = nmin( val1 = lv_batch_size
+                            val2 = c_max_prefetch_batch_size ).
+    ENDIF.
 
     li_progress = zcl_abapgit_progress=>get_instance( lv_count ).
 
@@ -1004,8 +1024,20 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
             it_objects = lt_batch
             iv_task    = |{ lv_index }| ).
           CLEAR lt_batch.
-          lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
-                                                iv_processes = lv_max ).
+          lv_parallel_started = abap_true.
+          IF iv_prefetch_wave = abap_true AND lv_parallel_notified = abap_false.
+            lv_first_wave_batches = lv_first_wave_batches + 1.
+            IF lv_first_wave_batches >= lv_max.
+              lv_parallel_notified = abap_true.
+              RAISE EVENT parallel_started.
+              li_progress->set_total( lv_count ).
+              lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
+                                                    iv_processes = lv_max ).
+            ENDIF.
+          ELSE.
+            lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
+                                                  iv_processes = lv_max ).
+          ENDIF.
         ENDIF.
       ENDIF.
     ENDLOOP.
@@ -1015,6 +1047,13 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
       run_batch(
         it_objects = lt_batch
         iv_task    = |{ lv_count }-last| ).
+      lv_parallel_started = abap_true.
+    ENDIF.
+
+    IF iv_prefetch_wave = abap_true AND lv_parallel_notified = abap_false AND lv_parallel_started = abap_true.
+      lv_parallel_notified = abap_true.
+      RAISE EVENT parallel_started.
+      li_progress->set_total( lv_count ).
     ENDIF.
 
     finish_batches( lv_max ).
