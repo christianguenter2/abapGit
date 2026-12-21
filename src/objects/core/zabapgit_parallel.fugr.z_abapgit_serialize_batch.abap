@@ -14,7 +14,6 @@ FUNCTION z_abapgit_serialize_batch.
   " Serializes several objects in one task, see ZCL_ABAPGIT_SERIALIZE
 
   DATA: lt_objects     TYPE zcl_abapgit_serialize=>ty_parallel_objects,
-        lt_tadir       TYPE zif_abapgit_definitions=>ty_tadir_tt,
         lt_results     TYPE zcl_abapgit_serialize=>ty_parallel_results,
         ls_result      LIKE LINE OF lt_results,
         lx_error       TYPE REF TO zcx_abapgit_exception,
@@ -32,12 +31,8 @@ FUNCTION z_abapgit_serialize_batch.
   ls_i18n_params-use_lxe               = iv_use_lxe.
   ls_i18n_params-translation_languages = it_translation_langs.
 
-  LOOP AT lt_objects ASSIGNING <ls_object>.
-    APPEND <ls_object>-tadir TO lt_tadir.
-  ENDLOOP.
-
   TRY.
-      zcl_abapgit_oo_base=>preload( lt_tadir ).
+      zcl_abapgit_oo_base=>preload( lt_objects ).
 
       LOOP AT lt_objects ASSIGNING <ls_object>.
         CLEAR ls_result.

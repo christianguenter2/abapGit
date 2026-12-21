@@ -12,32 +12,30 @@ CLASS zcl_abapgit_oo_base DEFINITION
 
     CLASS-METHODS preload
       IMPORTING
-        !it_tadir TYPE zif_abapgit_definitions=>ty_tadir_tt.
+        !it_objects TYPE zcl_abapgit_serialize=>ty_parallel_objects.
     CLASS-METHODS clear_preload.
-    CLASS-METHODS get_preloaded_local_include
+    CLASS-METHODS get_local_include_name
       IMPORTING
-        !iv_clsname TYPE seoclsname
-        !iv_program TYPE progname
-      EXPORTING
-        !ev_hit     TYPE abap_bool
-        !ev_exists  TYPE abap_bool.
-    CLASS-METHODS get_preloaded_d010tinf
+        !iv_clsname       TYPE seoclsname
+        !iv_type          TYPE seop_include_ext_app
+      RETURNING
+        VALUE(rv_program) TYPE progname.
+    CLASS-METHODS get_textpool_languages
       IMPORTING
-        !iv_prog         TYPE progname
-        !iv_main_langu   TYPE sy-langu
-        !it_langu_filter TYPE zif_abapgit_environment=>ty_system_language_filter
-      EXPORTING
-        !ev_hit          TYPE abap_bool
-        !et_languages    TYPE zif_abapgit_lang_definitions=>ty_langus.
-    CLASS-METHODS get_preloaded_dokhl
+        !iv_prog            TYPE progname
+        !iv_main_langu      TYPE sy-langu
+        !it_langu_filter    TYPE zif_abapgit_environment=>ty_system_language_filter
+      RETURNING
+        VALUE(rt_languages) TYPE zif_abapgit_definitions=>ty_sap_langu_tab.
+    CLASS-METHODS get_docu_languages
       IMPORTING
-        !iv_id            TYPE dokhl-id
-        !iv_object        TYPE clike
-        !iv_exclude_langu TYPE sy-langu OPTIONAL
-        !it_langu_filter  TYPE zif_abapgit_environment=>ty_system_language_filter OPTIONAL
-      EXPORTING
-        !ev_hit           TYPE abap_bool
-        !et_languages     TYPE zif_abapgit_lang_definitions=>ty_langus.
+        !iv_id              TYPE dokhl-id
+        !iv_clsname         TYPE seoclsname
+        !iv_main_langu      TYPE sy-langu
+        !it_langu_filter    TYPE zif_abapgit_environment=>ty_system_language_filter OPTIONAL
+      RETURNING
+        VALUE(rt_languages) TYPE zif_abapgit_definitions=>ty_sap_langu_tab.
+
   PROTECTED SECTION.
     CLASS-METHODS:
       convert_attrib_to_vseoattrib
@@ -47,24 +45,19 @@ CLASS zcl_abapgit_oo_base DEFINITION
 
   PRIVATE SECTION.
     TYPES:
-      ty_clsnames TYPE HASHED TABLE OF seoclsname WITH UNIQUE KEY table_line,
-      ty_prognames TYPE HASHED TABLE OF progname WITH UNIQUE KEY table_line,
       BEGIN OF ty_d010tinf,
         prog     TYPE progname,
         language TYPE spras,
       END OF ty_d010tinf,
-      ty_d010tinf_tt TYPE SORTED TABLE OF ty_d010tinf WITH UNIQUE KEY prog language,
       BEGIN OF ty_dokhl_key,
         id     TYPE dokhl-id,
         object TYPE dokhl-object,
       END OF ty_dokhl_key,
-      ty_dokhl_keys TYPE HASHED TABLE OF ty_dokhl_key WITH UNIQUE KEY id object,
       BEGIN OF ty_dokhl,
         id     TYPE dokhl-id,
         object TYPE dokhl-object,
         langu  TYPE dokhl-langu,
       END OF ty_dokhl,
-      ty_dokhl_tt TYPE SORTED TABLE OF ty_dokhl WITH UNIQUE KEY id object langu,
       BEGIN OF ty_preloaded_attr,
         clsname   TYPE seoclsname,
         cmpname   TYPE seocmpname,
@@ -72,36 +65,24 @@ CLASS zcl_abapgit_oo_base DEFINITION
         attkeyfld TYPE seokeyfld,
         exposure  TYPE seoexpose,
       END OF ty_preloaded_attr,
-      ty_preloaded_attrs TYPE SORTED TABLE OF ty_preloaded_attr WITH NON-UNIQUE KEY clsname cmpname,
-      BEGIN OF ty_compotx,
-        clsname  TYPE seoclsname,
-        cmpname  TYPE seocmpname,
-        langu    TYPE spras,
-        descript TYPE seodescr,
-      END OF ty_compotx,
-      ty_compotx_tt TYPE SORTED TABLE OF ty_compotx WITH UNIQUE KEY clsname cmpname langu,
-      BEGIN OF ty_subcotx,
-        clsname  TYPE seoclsname,
-        cmpname  TYPE seocmpname,
-        sconame  TYPE seosconame,
-        langu    TYPE spras,
-        descript TYPE seodescr,
-      END OF ty_subcotx,
-      ty_subcotx_tt TYPE SORTED TABLE OF ty_subcotx WITH UNIQUE KEY clsname cmpname sconame langu.
+
+      " Keep the requested keys even when a query returns no rows.
+      BEGIN OF ty_batch,
+        classes    TYPE HASHED TABLE OF seoclsname WITH UNIQUE KEY table_line,
+        objects    TYPE HASHED TABLE OF seoclsname WITH UNIQUE KEY table_line,
+        classpools TYPE HASHED TABLE OF progname WITH UNIQUE KEY table_line,
+        includes   TYPE HASHED TABLE OF progname WITH UNIQUE KEY table_line,
+        docu_keys  TYPE HASHED TABLE OF ty_dokhl_key WITH UNIQUE KEY id object,
+        d010tinf   TYPE SORTED TABLE OF ty_d010tinf WITH UNIQUE KEY prog language,
+        dokhl      TYPE SORTED TABLE OF ty_dokhl WITH UNIQUE KEY id object langu,
+        attributes TYPE SORTED TABLE OF ty_preloaded_attr WITH NON-UNIQUE KEY clsname cmpname,
+        compotx    TYPE SORTED TABLE OF seocompotx WITH UNIQUE KEY clsname cmpname langu,
+        subcotx    TYPE SORTED TABLE OF seosubcotx WITH UNIQUE KEY clsname cmpname sconame langu,
+      END OF ty_batch.
 
     CONSTANTS c_docu_state_active TYPE dokstate VALUE 'A'. " See include SDOC_CONSTANTS
 
-    CLASS-DATA gv_preloaded TYPE abap_bool.
-    CLASS-DATA gt_preloaded_clas TYPE ty_clsnames.
-    CLASS-DATA gt_preloaded_oo TYPE ty_clsnames.
-    CLASS-DATA gt_preloaded_classpools TYPE ty_prognames.
-    CLASS-DATA gt_preloaded_includes TYPE ty_prognames.
-    CLASS-DATA gt_preloaded_d010tinf TYPE ty_d010tinf_tt.
-    CLASS-DATA gt_preloaded_dokhl_keys TYPE ty_dokhl_keys.
-    CLASS-DATA gt_preloaded_dokhl TYPE ty_dokhl_tt.
-    CLASS-DATA gt_preloaded_attrs TYPE ty_preloaded_attrs.
-    CLASS-DATA gt_preloaded_compotx TYPE ty_compotx_tt.
-    CLASS-DATA gt_preloaded_subcotx TYPE ty_subcotx_tt.
+    CLASS-DATA gs_batch TYPE ty_batch.
 
     DATA mv_skip_test_classes TYPE abap_bool .
 
@@ -135,208 +116,149 @@ CLASS ZCL_ABAPGIT_OO_BASE IMPLEMENTATION.
 
   METHOD clear_preload.
 
-    CLEAR: gv_preloaded,
-           gt_preloaded_clas,
-           gt_preloaded_oo,
-           gt_preloaded_classpools,
-           gt_preloaded_includes,
-           gt_preloaded_d010tinf,
-           gt_preloaded_dokhl_keys,
-           gt_preloaded_dokhl,
-           gt_preloaded_attrs,
-           gt_preloaded_compotx,
-           gt_preloaded_subcotx.
+    CLEAR gs_batch.
 
   ENDMETHOD.
 
 
-  METHOD get_preloaded_d010tinf.
+  METHOD get_docu_languages.
 
-    FIELD-SYMBOLS <ls_row> LIKE LINE OF gt_preloaded_d010tinf.
+    FIELD-SYMBOLS <ls_row> LIKE LINE OF gs_batch-dokhl.
 
-    CLEAR: ev_hit, et_languages.
-
-    IF gv_preloaded = abap_false.
-      RETURN.
-    ENDIF.
-
-    READ TABLE gt_preloaded_classpools TRANSPORTING NO FIELDS
-      WITH TABLE KEY table_line = iv_prog.
+    READ TABLE gs_batch-docu_keys TRANSPORTING NO FIELDS
+      WITH TABLE KEY id = iv_id object = iv_clsname.
     IF sy-subrc <> 0.
+      SELECT DISTINCT langu FROM dokhl INTO TABLE rt_languages
+        WHERE id     = iv_id
+          AND object = iv_clsname
+          AND langu IN it_langu_filter
+          AND langu <> iv_main_langu
+        ORDER BY langu.
       RETURN.
     ENDIF.
 
-    ev_hit = abap_true.
-    LOOP AT gt_preloaded_d010tinf ASSIGNING <ls_row> WHERE prog = iv_prog.
+    LOOP AT gs_batch-dokhl ASSIGNING <ls_row> WHERE id = iv_id AND object = iv_clsname.
+      IF <ls_row>-langu IN it_langu_filter AND <ls_row>-langu <> iv_main_langu.
+        APPEND <ls_row>-langu TO rt_languages.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD get_local_include_name.
+
+    rv_program = build_local_include_name( iv_clsname = iv_clsname
+                                           iv_type    = iv_type ).
+
+    READ TABLE gs_batch-classes TRANSPORTING NO FIELDS WITH TABLE KEY table_line = iv_clsname.
+    IF sy-subrc = 0.
+      READ TABLE gs_batch-includes TRANSPORTING NO FIELDS WITH TABLE KEY table_line = rv_program.
+      IF sy-subrc <> 0.
+        CLEAR rv_program.
+      ENDIF.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD get_textpool_languages.
+
+    FIELD-SYMBOLS <ls_row> LIKE LINE OF gs_batch-d010tinf.
+
+    READ TABLE gs_batch-classpools TRANSPORTING NO FIELDS WITH TABLE KEY table_line = iv_prog.
+    IF sy-subrc <> 0.
+      SELECT DISTINCT language FROM d010tinf INTO TABLE rt_languages
+        WHERE r3state = 'A'
+          AND prog    = iv_prog
+          AND ( language IN it_langu_filter OR language = iv_main_langu )
+        ORDER BY language.
+      RETURN.
+    ENDIF.
+
+    LOOP AT gs_batch-d010tinf ASSIGNING <ls_row> WHERE prog = iv_prog.
       IF <ls_row>-language IN it_langu_filter OR <ls_row>-language = iv_main_langu.
-        APPEND <ls_row>-language TO et_languages.
+        APPEND <ls_row>-language TO rt_languages.
       ENDIF.
     ENDLOOP.
-
-  ENDMETHOD.
-
-
-  METHOD get_preloaded_dokhl.
-
-    DATA lv_object TYPE dokhl-object.
-
-    FIELD-SYMBOLS <ls_row> LIKE LINE OF gt_preloaded_dokhl.
-
-    CLEAR: ev_hit, et_languages.
-
-    IF gv_preloaded = abap_false.
-      RETURN.
-    ENDIF.
-
-    lv_object = iv_object.
-    READ TABLE gt_preloaded_dokhl_keys TRANSPORTING NO FIELDS
-      WITH TABLE KEY id = iv_id object = lv_object.
-    IF sy-subrc <> 0.
-      RETURN.
-    ENDIF.
-
-    ev_hit = abap_true.
-    LOOP AT gt_preloaded_dokhl ASSIGNING <ls_row>
-        WHERE id = iv_id AND object = lv_object.
-      IF iv_exclude_langu IS NOT INITIAL AND <ls_row>-langu = iv_exclude_langu.
-        CONTINUE.
-      ENDIF.
-      IF it_langu_filter IS SUPPLIED.
-        IF <ls_row>-langu IN it_langu_filter.
-          APPEND <ls_row>-langu TO et_languages.
-        ENDIF.
-      ELSE.
-        APPEND <ls_row>-langu TO et_languages.
-      ENDIF.
-    ENDLOOP.
-
-  ENDMETHOD.
-
-
-  METHOD get_preloaded_local_include.
-
-    CLEAR: ev_hit, ev_exists.
-
-    IF gv_preloaded = abap_false.
-      RETURN.
-    ENDIF.
-
-    READ TABLE gt_preloaded_clas TRANSPORTING NO FIELDS
-      WITH TABLE KEY table_line = iv_clsname.
-    IF sy-subrc <> 0.
-      RETURN.
-    ENDIF.
-
-    ev_hit = abap_true.
-    READ TABLE gt_preloaded_includes TRANSPORTING NO FIELDS
-      WITH TABLE KEY table_line = iv_program.
-    ev_exists = boolc( sy-subrc = 0 ).
 
   ENDMETHOD.
 
 
   METHOD preload.
 
-    DATA: lt_clas       TYPE STANDARD TABLE OF seoclsname WITH DEFAULT KEY,
-          lt_oo         TYPE STANDARD TABLE OF seoclsname WITH DEFAULT KEY,
-          lt_classpools TYPE STANDARD TABLE OF progname WITH DEFAULT KEY,
-          lt_inc_names  TYPE STANDARD TABLE OF progname WITH DEFAULT KEY,
-          lt_dokhl_keys TYPE STANDARD TABLE OF ty_dokhl_key WITH DEFAULT KEY,
-          ls_dokhl_key  TYPE ty_dokhl_key,
-          lv_clsname    TYPE seoclsname,
-          lv_classpool  TYPE progname.
+    DATA: lt_inc_names TYPE STANDARD TABLE OF progname WITH DEFAULT KEY,
+          ls_docu_key  TYPE ty_dokhl_key,
+          lv_clsname   TYPE seoclsname.
 
-    FIELD-SYMBOLS <ls_tadir> LIKE LINE OF it_tadir.
+    FIELD-SYMBOLS <ls_object> LIKE LINE OF it_objects.
 
     clear_preload( ).
 
-    LOOP AT it_tadir ASSIGNING <ls_tadir>.
-      CASE <ls_tadir>-object.
+    LOOP AT it_objects ASSIGNING <ls_object>.
+      lv_clsname = <ls_object>-tadir-obj_name.
+      CASE <ls_object>-tadir-object.
         WHEN 'CLAS'.
-          lv_clsname = <ls_tadir>-obj_name.
-          INSERT lv_clsname INTO TABLE gt_preloaded_clas.
-          IF sy-subrc = 0.
-            INSERT lv_clsname INTO TABLE gt_preloaded_oo.
-            lv_classpool = cl_oo_classname_service=>get_classpool_name( lv_clsname ).
-            INSERT lv_classpool INTO TABLE gt_preloaded_classpools.
-
-            APPEND build_local_include_name( iv_clsname = lv_clsname
-                                             iv_type    = seop_ext_class_locals_def ) TO lt_inc_names.
-            APPEND build_local_include_name( iv_clsname = lv_clsname
-                                             iv_type    = seop_ext_class_locals_imp ) TO lt_inc_names.
-            APPEND build_local_include_name( iv_clsname = lv_clsname
-                                             iv_type    = seop_ext_class_macros ) TO lt_inc_names.
-            APPEND build_local_include_name( iv_clsname = lv_clsname
-                                             iv_type    = seop_ext_class_testclasses ) TO lt_inc_names.
-
-            ls_dokhl_key-id     = 'CL'.
-            ls_dokhl_key-object = lv_clsname.
-            INSERT ls_dokhl_key INTO TABLE gt_preloaded_dokhl_keys.
-          ENDIF.
+          ls_docu_key-id = 'CL'.
+          INSERT lv_clsname INTO TABLE gs_batch-classes.
         WHEN 'INTF'.
-          lv_clsname = <ls_tadir>-obj_name.
-          INSERT lv_clsname INTO TABLE gt_preloaded_oo.
-          ls_dokhl_key-id     = 'IF'.
-          ls_dokhl_key-object = lv_clsname.
-          INSERT ls_dokhl_key INTO TABLE gt_preloaded_dokhl_keys.
+          ls_docu_key-id = 'IF'.
+        WHEN OTHERS.
+          CONTINUE.
       ENDCASE.
+      ls_docu_key-object = lv_clsname.
+      INSERT ls_docu_key INTO TABLE gs_batch-docu_keys.
+      INSERT lv_clsname INTO TABLE gs_batch-objects.
     ENDLOOP.
 
-    IF gt_preloaded_clas IS INITIAL AND gt_preloaded_dokhl_keys IS INITIAL.
+    IF gs_batch-objects IS INITIAL.
       RETURN.
     ENDIF.
 
-    IF lt_inc_names IS NOT INITIAL.
-      SELECT progname FROM reposrc INTO TABLE gt_preloaded_includes
+    LOOP AT gs_batch-classes INTO lv_clsname.
+      INSERT cl_oo_classname_service=>get_classpool_name( lv_clsname ) INTO TABLE gs_batch-classpools.
+      APPEND build_local_include_name( iv_clsname = lv_clsname
+                                       iv_type    = seop_ext_class_locals_def ) TO lt_inc_names.
+      APPEND build_local_include_name( iv_clsname = lv_clsname
+                                       iv_type    = seop_ext_class_locals_imp ) TO lt_inc_names.
+      APPEND build_local_include_name( iv_clsname = lv_clsname
+                                       iv_type    = seop_ext_class_macros ) TO lt_inc_names.
+      APPEND build_local_include_name( iv_clsname = lv_clsname
+                                       iv_type    = seop_ext_class_testclasses ) TO lt_inc_names.
+    ENDLOOP.
+
+    IF gs_batch-classes IS NOT INITIAL.
+      SELECT progname FROM reposrc INTO TABLE gs_batch-includes
         FOR ALL ENTRIES IN lt_inc_names
         WHERE progname = lt_inc_names-table_line
           AND r3state  = 'A'. "#EC CI_SUBRC
-    ENDIF.
 
-    IF gt_preloaded_classpools IS NOT INITIAL.
-      lt_classpools = gt_preloaded_classpools.
-      SELECT prog language FROM d010tinf INTO TABLE gt_preloaded_d010tinf
-        FOR ALL ENTRIES IN lt_classpools
-        WHERE prog    = lt_classpools-table_line
+      SELECT prog language FROM d010tinf INTO TABLE gs_batch-d010tinf
+        FOR ALL ENTRIES IN gs_batch-classpools
+        WHERE prog    = gs_batch-classpools-table_line
           AND r3state = 'A'. "#EC CI_SUBRC
-    ENDIF.
 
-    IF gt_preloaded_dokhl_keys IS NOT INITIAL.
-      lt_dokhl_keys = gt_preloaded_dokhl_keys.
-      SELECT id object langu FROM dokhl INTO TABLE gt_preloaded_dokhl
-        FOR ALL ENTRIES IN lt_dokhl_keys
-        WHERE id     = lt_dokhl_keys-id
-          AND object = lt_dokhl_keys-object. "#EC CI_SUBRC
-    ENDIF.
-
-    IF gt_preloaded_clas IS NOT INITIAL.
-      lt_clas = gt_preloaded_clas.
-      SELECT clsname cmpname attbusobj attkeyfld exposure
-        FROM seocompodf
-        INTO TABLE gt_preloaded_attrs
-        FOR ALL ENTRIES IN lt_clas
-        WHERE clsname = lt_clas-table_line
+      SELECT clsname cmpname attbusobj attkeyfld exposure FROM seocompodf INTO TABLE gs_batch-attributes
+        FOR ALL ENTRIES IN gs_batch-classes
+        WHERE clsname = gs_batch-classes-table_line
           AND ( attbusobj <> space OR attkeyfld <> space )
           AND version = '1'. "#EC CI_SUBRC
     ENDIF.
 
-    IF gt_preloaded_oo IS NOT INITIAL.
-      lt_oo = gt_preloaded_oo.
-      SELECT clsname cmpname langu descript
-        FROM seocompotx
-        INTO TABLE gt_preloaded_compotx
-        FOR ALL ENTRIES IN lt_oo
-        WHERE clsname  = lt_oo-table_line
-          AND descript <> ''. "#EC CI_SUBRC
-      SELECT clsname cmpname sconame langu descript
-        FROM seosubcotx
-        INTO TABLE gt_preloaded_subcotx
-        FOR ALL ENTRIES IN lt_oo
-        WHERE clsname  = lt_oo-table_line
-          AND descript <> ''. "#EC CI_SUBRC
-    ENDIF.
+    SELECT id object langu FROM dokhl INTO TABLE gs_batch-dokhl
+      FOR ALL ENTRIES IN gs_batch-docu_keys
+      WHERE id     = gs_batch-docu_keys-id
+        AND object = gs_batch-docu_keys-object. "#EC CI_SUBRC
 
-    gv_preloaded = abap_true.
+    SELECT * FROM seocompotx INTO TABLE gs_batch-compotx
+      FOR ALL ENTRIES IN gs_batch-objects
+      WHERE clsname  = gs_batch-objects-table_line
+        AND descript <> ''. "#EC CI_SUBRC
+
+    SELECT * FROM seosubcotx INTO TABLE gs_batch-subcotx
+      FOR ALL ENTRIES IN gs_batch-objects
+      WHERE clsname  = gs_batch-objects-table_line
+        AND descript <> ''. "#EC CI_SUBRC
 
   ENDMETHOD.
 
@@ -454,18 +376,15 @@ CLASS ZCL_ABAPGIT_OO_BASE IMPLEMENTATION.
 
   METHOD zif_abapgit_oo_object_fnc~read_attributes.
     DATA ls_attr LIKE LINE OF rt_attributes.
-    FIELD-SYMBOLS <ls_preloaded> LIKE LINE OF gt_preloaded_attrs.
+    FIELD-SYMBOLS <ls_preloaded> LIKE LINE OF gs_batch-attributes.
 
-    IF gv_preloaded = abap_true.
-      READ TABLE gt_preloaded_clas TRANSPORTING NO FIELDS
-        WITH TABLE KEY table_line = iv_object_name.
-      IF sy-subrc = 0.
-        LOOP AT gt_preloaded_attrs ASSIGNING <ls_preloaded> WHERE clsname = iv_object_name.
-          MOVE-CORRESPONDING <ls_preloaded> TO ls_attr.
-          APPEND ls_attr TO rt_attributes.
-        ENDLOOP.
-        RETURN.
-      ENDIF.
+    READ TABLE gs_batch-classes TRANSPORTING NO FIELDS WITH TABLE KEY table_line = iv_object_name.
+    IF sy-subrc = 0.
+      LOOP AT gs_batch-attributes ASSIGNING <ls_preloaded> WHERE clsname = iv_object_name.
+        MOVE-CORRESPONDING <ls_preloaded> TO ls_attr.
+        APPEND ls_attr TO rt_attributes.
+      ENDLOOP.
+      RETURN.
     ENDIF.
 
     SELECT cmpname attbusobj attkeyfld exposure
@@ -495,29 +414,16 @@ CLASS ZCL_ABAPGIT_OO_BASE IMPLEMENTATION.
 
 
   METHOD zif_abapgit_oo_object_fnc~read_descriptions_compo.
-    DATA ls_description LIKE LINE OF rt_descriptions.
-    FIELD-SYMBOLS: <ls_description> LIKE LINE OF rt_descriptions,
-                   <ls_preloaded>   LIKE LINE OF gt_preloaded_compotx.
+    FIELD-SYMBOLS <ls_description> LIKE LINE OF rt_descriptions.
 
-    IF gv_preloaded = abap_true.
-      READ TABLE gt_preloaded_oo TRANSPORTING NO FIELDS
-        WITH TABLE KEY table_line = iv_object_name.
-      IF sy-subrc = 0.
-        LOOP AT gt_preloaded_compotx ASSIGNING <ls_preloaded> WHERE clsname = iv_object_name.
-          IF iv_language IS NOT INITIAL AND <ls_preloaded>-langu <> iv_language.
-            CONTINUE.
-          ENDIF.
-          CLEAR ls_description.
-          ls_description-cmpname  = <ls_preloaded>-cmpname.
-          ls_description-langu    = <ls_preloaded>-langu.
-          ls_description-descript = <ls_preloaded>-descript.
-          APPEND ls_description TO rt_descriptions.
-        ENDLOOP.
-        RETURN.
-      ENDIF.
-    ENDIF.
-
-    IF iv_language IS INITIAL.
+    READ TABLE gs_batch-objects TRANSPORTING NO FIELDS WITH TABLE KEY table_line = iv_object_name.
+    IF sy-subrc = 0.
+      LOOP AT gs_batch-compotx ASSIGNING <ls_description> WHERE clsname = iv_object_name.
+        IF iv_language IS INITIAL OR <ls_description>-langu = iv_language.
+          APPEND <ls_description> TO rt_descriptions.
+        ENDIF.
+      ENDLOOP.
+    ELSEIF iv_language IS INITIAL.
       " load all languages
       SELECT * FROM seocompotx INTO TABLE rt_descriptions
              WHERE clsname   = iv_object_name
@@ -539,30 +445,16 @@ CLASS ZCL_ABAPGIT_OO_BASE IMPLEMENTATION.
 
 
   METHOD zif_abapgit_oo_object_fnc~read_descriptions_subco.
-    DATA ls_description LIKE LINE OF rt_descriptions.
-    FIELD-SYMBOLS: <ls_description> LIKE LINE OF rt_descriptions,
-                   <ls_preloaded>   LIKE LINE OF gt_preloaded_subcotx.
+    FIELD-SYMBOLS <ls_description> LIKE LINE OF rt_descriptions.
 
-    IF gv_preloaded = abap_true.
-      READ TABLE gt_preloaded_oo TRANSPORTING NO FIELDS
-        WITH TABLE KEY table_line = iv_object_name.
-      IF sy-subrc = 0.
-        LOOP AT gt_preloaded_subcotx ASSIGNING <ls_preloaded> WHERE clsname = iv_object_name.
-          IF iv_language IS NOT INITIAL AND <ls_preloaded>-langu <> iv_language.
-            CONTINUE.
-          ENDIF.
-          CLEAR ls_description.
-          ls_description-cmpname  = <ls_preloaded>-cmpname.
-          ls_description-sconame  = <ls_preloaded>-sconame.
-          ls_description-langu    = <ls_preloaded>-langu.
-          ls_description-descript = <ls_preloaded>-descript.
-          APPEND ls_description TO rt_descriptions.
-        ENDLOOP.
-        RETURN.
-      ENDIF.
-    ENDIF.
-
-    IF iv_language IS INITIAL.
+    READ TABLE gs_batch-objects TRANSPORTING NO FIELDS WITH TABLE KEY table_line = iv_object_name.
+    IF sy-subrc = 0.
+      LOOP AT gs_batch-subcotx ASSIGNING <ls_description> WHERE clsname = iv_object_name.
+        IF iv_language IS INITIAL OR <ls_description>-langu = iv_language.
+          APPEND <ls_description> TO rt_descriptions.
+        ENDIF.
+      ENDLOOP.
+    ELSEIF iv_language IS INITIAL.
       " load all languages
       SELECT * FROM seosubcotx INTO TABLE rt_descriptions
              WHERE clsname   = iv_object_name
@@ -584,20 +476,16 @@ CLASS ZCL_ABAPGIT_OO_BASE IMPLEMENTATION.
 
 
   METHOD zif_abapgit_oo_object_fnc~read_documentation.
-    DATA: lv_state  TYPE dokstate,
-          lt_lines  TYPE tlinetab,
-          lv_object TYPE dokhl-object.
+    DATA: lv_state TYPE dokstate,
+          lt_lines TYPE tlinetab.
 
-    IF gv_preloaded = abap_true.
-      lv_object = iv_object_name.
-      READ TABLE gt_preloaded_dokhl_keys TRANSPORTING NO FIELDS
-        WITH TABLE KEY id = iv_id object = lv_object.
-      IF sy-subrc = 0.
-        READ TABLE gt_preloaded_dokhl TRANSPORTING NO FIELDS
-          WITH TABLE KEY id = iv_id object = lv_object langu = iv_language.
-        IF sy-subrc <> 0.
-          RETURN.
-        ENDIF.
+    READ TABLE gs_batch-docu_keys TRANSPORTING NO FIELDS
+      WITH TABLE KEY id = iv_id object = iv_object_name.
+    IF sy-subrc = 0.
+      READ TABLE gs_batch-dokhl TRANSPORTING NO FIELDS
+        WITH TABLE KEY id = iv_id object = iv_object_name langu = iv_language.
+      IF sy-subrc <> 0.
+        RETURN.
       ENDIF.
     ENDIF.
 
