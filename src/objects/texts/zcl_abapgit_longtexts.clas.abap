@@ -7,6 +7,12 @@ CLASS zcl_abapgit_longtexts DEFINITION
 
     INTERFACES zif_abapgit_longtexts.
 
+    CLASS-METHODS preload
+      IMPORTING
+        !it_tadir              TYPE zif_abapgit_definitions=>ty_tadir_tt
+        !iv_main_language_only TYPE abap_bool DEFAULT abap_false.
+    CLASS-METHODS clear_preload.
+
   PROTECTED SECTION.
 
     METHODS read
@@ -25,15 +31,54 @@ CLASS zcl_abapgit_longtexts DEFINITION
 
     CONSTANTS c_docu_state_active TYPE dokstate VALUE 'A' ##NO_TEXT.
     CONSTANTS c_docu_type_general TYPE dokil-typ VALUE 'E' ##NO_TEXT.
+    CONSTANTS c_prefix_chunk_size TYPE i VALUE 40.
 
     TYPES:
-      ty_id_range TYPE RANGE OF dokil-id,
+      ty_id_range     TYPE RANGE OF dokil-id,
+      ty_object_range TYPE RANGE OF dokil-object,
+      BEGIN OF ty_dokil_key,
+        id     TYPE dokil-id,
+        object TYPE dokil-object,
+      END OF ty_dokil_key,
+      ty_dokil_keys   TYPE HASHED TABLE OF ty_dokil_key WITH UNIQUE KEY id object,
+      ty_dokil_sorted TYPE SORTED TABLE OF dokil WITH UNIQUE KEY id object langu typ,
+      BEGIN OF ty_prefix_dokil,
+        id     TYPE dokil-id,
+        prefix TYPE c LENGTH 30,
+        object TYPE dokil-object,
+        langu  TYPE dokil-langu,
+        typ    TYPE dokil-typ,
+        dokil  TYPE dokil,
+      END OF ty_prefix_dokil,
+      ty_prefix_dokil_sorted TYPE SORTED TABLE OF ty_prefix_dokil
+        WITH UNIQUE KEY id prefix object langu typ,
       BEGIN OF ty_dokil_by_id,
         id    TYPE dokil-id,
         name  TYPE string,
         dokil TYPE zif_abapgit_definitions=>ty_dokil_tt,
       END OF ty_dokil_by_id,
       ty_dokil_by_id_tt TYPE STANDARD TABLE OF ty_dokil_by_id WITH DEFAULT KEY.
+
+    CLASS-DATA gv_preloaded TYPE abap_bool.
+    CLASS-DATA gt_preloaded_keys TYPE ty_dokil_keys.
+    CLASS-DATA gt_preloaded_dokil TYPE ty_dokil_sorted.
+    CLASS-DATA gt_preloaded_prefix_keys TYPE ty_dokil_keys.
+    CLASS-DATA gt_preloaded_prefix_dokil TYPE ty_prefix_dokil_sorted.
+
+    CLASS-METHODS add_preload_key
+      IMPORTING
+        !iv_id     TYPE dokil-id
+        !iv_object TYPE dokil-object.
+    CLASS-METHODS add_preload_prefix_key
+      IMPORTING
+        !iv_id        TYPE dokil-id
+        !iv_object    TYPE dokil-object
+      RETURNING
+        VALUE(rv_new) TYPE abap_bool.
+    CLASS-METHODS select_prefix_chunked
+      IMPORTING
+        !it_id_range     TYPE ty_id_range
+        !it_object_range TYPE ty_object_range.
 
     METHODS escape_name
       IMPORTING
@@ -66,6 +111,241 @@ ENDCLASS.
 
 
 CLASS zcl_abapgit_longtexts IMPLEMENTATION.
+
+
+  METHOD add_preload_key.
+
+    DATA ls_key TYPE ty_dokil_key.
+
+    ls_key-id     = iv_id.
+    ls_key-object = iv_object.
+    INSERT ls_key INTO TABLE gt_preloaded_keys.
+
+  ENDMETHOD.
+
+
+  METHOD add_preload_prefix_key.
+
+    DATA ls_key TYPE ty_dokil_key.
+
+    ls_key-id     = iv_id.
+    ls_key-object = iv_object.
+    INSERT ls_key INTO TABLE gt_preloaded_prefix_keys.
+    rv_new = boolc( sy-subrc = 0 ).
+
+  ENDMETHOD.
+
+
+  METHOD select_prefix_chunked.
+
+    DATA: lt_chunk      TYPE ty_object_range,
+          lt_prefix_raw TYPE zif_abapgit_definitions=>ty_dokil_tt,
+          ls_prefix     TYPE ty_prefix_dokil.
+
+    FIELD-SYMBOLS: <ls_range> LIKE LINE OF it_object_range,
+                   <ls_dokil> LIKE LINE OF lt_prefix_raw.
+
+    LOOP AT it_object_range ASSIGNING <ls_range>.
+      APPEND <ls_range> TO lt_chunk.
+      IF lines( lt_chunk ) >= c_prefix_chunk_size.
+        CLEAR lt_prefix_raw.
+        SELECT * FROM dokil INTO TABLE lt_prefix_raw
+          WHERE id IN it_id_range
+            AND object IN lt_chunk
+          ORDER BY PRIMARY KEY. "#EC CI_SUBRC
+        LOOP AT lt_prefix_raw ASSIGNING <ls_dokil>.
+          ls_prefix-id     = <ls_dokil>-id.
+          ls_prefix-prefix = <ls_dokil>-object(30).
+          ls_prefix-object = <ls_dokil>-object.
+          ls_prefix-langu  = <ls_dokil>-langu.
+          ls_prefix-typ    = <ls_dokil>-typ.
+          ls_prefix-dokil  = <ls_dokil>.
+          INSERT ls_prefix INTO TABLE gt_preloaded_prefix_dokil.
+        ENDLOOP.
+        CLEAR lt_chunk.
+      ENDIF.
+    ENDLOOP.
+
+    IF lt_chunk IS NOT INITIAL.
+      CLEAR lt_prefix_raw.
+      SELECT * FROM dokil INTO TABLE lt_prefix_raw
+        WHERE id IN it_id_range
+          AND object IN lt_chunk
+        ORDER BY PRIMARY KEY. "#EC CI_SUBRC
+      LOOP AT lt_prefix_raw ASSIGNING <ls_dokil>.
+        ls_prefix-id     = <ls_dokil>-id.
+        ls_prefix-prefix = <ls_dokil>-object(30).
+        ls_prefix-object = <ls_dokil>-object.
+        ls_prefix-langu  = <ls_dokil>-langu.
+        ls_prefix-typ    = <ls_dokil>-typ.
+        ls_prefix-dokil  = <ls_dokil>.
+        INSERT ls_prefix INTO TABLE gt_preloaded_prefix_dokil.
+      ENDLOOP.
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD clear_preload.
+
+    CLEAR: gv_preloaded,
+           gt_preloaded_keys,
+           gt_preloaded_dokil,
+           gt_preloaded_prefix_keys,
+           gt_preloaded_prefix_dokil.
+
+  ENDMETHOD.
+
+
+  METHOD preload.
+
+    DATA: lt_keys       TYPE STANDARD TABLE OF ty_dokil_key WITH DEFAULT KEY,
+          lv_object     TYPE dokil-object,
+          lt_clas_range TYPE ty_object_range,
+          lt_intf_range TYPE ty_object_range,
+          lt_clas_ids   TYPE ty_id_range,
+          lt_intf_ids   TYPE ty_id_range,
+          ls_id_range   LIKE LINE OF lt_clas_ids,
+          ls_obj_range  LIKE LINE OF lt_clas_range.
+
+    FIELD-SYMBOLS <ls_tadir> LIKE LINE OF it_tadir.
+
+    clear_preload( ).
+
+    ls_obj_range-sign   = 'I'.
+    ls_obj_range-option = 'CP'.
+
+    LOOP AT it_tadir ASSIGNING <ls_tadir>.
+      IF <ls_tadir>-obj_name CA '%#'.
+        CONTINUE.
+      ENDIF.
+      lv_object = <ls_tadir>-obj_name.
+      CASE <ls_tadir>-object.
+        WHEN 'CLAS'.
+          IF iv_main_language_only = abap_true OR <ls_tadir>-obj_name CA '*+'.
+            CONTINUE.
+          ENDIF.
+          IF add_preload_prefix_key( iv_id     = 'CA'
+                                     iv_object = lv_object ) = abap_true.
+            add_preload_prefix_key( iv_id     = 'CO'
+                                    iv_object = lv_object ).
+            add_preload_prefix_key( iv_id     = 'CE'
+                                    iv_object = lv_object ).
+            add_preload_prefix_key( iv_id     = 'CT'
+                                    iv_object = lv_object ).
+            CLEAR ls_obj_range-low.
+            ls_obj_range-low    = <ls_tadir>-obj_name.
+            ls_obj_range-low+30 = '*'.
+            APPEND ls_obj_range TO lt_clas_range.
+          ENDIF.
+        WHEN 'INTF'.
+          IF <ls_tadir>-obj_name CA '*+'.
+            CONTINUE.
+          ENDIF.
+          IF add_preload_prefix_key( iv_id     = 'IA'
+                                     iv_object = lv_object ) = abap_true.
+            add_preload_prefix_key( iv_id     = 'IO'
+                                    iv_object = lv_object ).
+            add_preload_prefix_key( iv_id     = 'IE'
+                                    iv_object = lv_object ).
+            CLEAR ls_obj_range-low.
+            ls_obj_range-low    = <ls_tadir>-obj_name.
+            ls_obj_range-low+30 = '*'.
+            APPEND ls_obj_range TO lt_intf_range.
+          ENDIF.
+        WHEN 'DTEL'.
+          add_preload_key( iv_id     = 'DE'
+                           iv_object = lv_object ).
+          add_preload_key( iv_id     = 'DZ'
+                           iv_object = lv_object ).
+        WHEN 'TABL'.
+          add_preload_key( iv_id     = 'TB'
+                           iv_object = lv_object ).
+        WHEN 'DOMA'.
+          add_preload_key( iv_id     = 'DO'
+                           iv_object = lv_object ).
+        WHEN 'PROG'.
+          add_preload_key( iv_id     = 'RE'
+                           iv_object = lv_object ).
+        WHEN 'TTYP'.
+          add_preload_key( iv_id     = 'TT'
+                           iv_object = lv_object ).
+        WHEN 'VIEW'.
+          add_preload_key( iv_id     = 'VW'
+                           iv_object = lv_object ).
+        WHEN 'SFBF'.
+          add_preload_key( iv_id     = 'BF'
+                           iv_object = lv_object ).
+        WHEN 'SFBS'.
+          add_preload_key( iv_id     = 'BS'
+                           iv_object = lv_object ).
+        WHEN 'SFSW'.
+          add_preload_key( iv_id     = 'SW'
+                           iv_object = lv_object ).
+        WHEN 'SUSO'.
+          add_preload_key( iv_id     = 'UO'
+                           iv_object = lv_object ).
+        WHEN 'WDYA'.
+          add_preload_key( iv_id     = 'WA'
+                           iv_object = lv_object ).
+        WHEN 'WDYN'.
+          add_preload_key( iv_id     = 'WD'
+                           iv_object = lv_object ).
+        WHEN 'XINX'.
+          add_preload_key( iv_id     = 'XI'
+                           iv_object = lv_object ).
+        WHEN 'CHAR'.
+          add_preload_key( iv_id     = 'CH'
+                           iv_object = lv_object ).
+      ENDCASE.
+    ENDLOOP.
+
+    IF gt_preloaded_keys IS INITIAL AND gt_preloaded_prefix_keys IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    IF gt_preloaded_keys IS NOT INITIAL.
+      lt_keys = gt_preloaded_keys.
+      SELECT * FROM dokil INTO TABLE gt_preloaded_dokil
+        FOR ALL ENTRIES IN lt_keys
+        WHERE id     = lt_keys-id
+          AND object = lt_keys-object
+        ORDER BY PRIMARY KEY. "#EC CI_SUBRC
+    ENDIF.
+
+    IF lt_clas_range IS NOT INITIAL.
+      ls_id_range-sign   = 'I'.
+      ls_id_range-option = 'EQ'.
+      ls_id_range-low    = 'CA'.
+      APPEND ls_id_range TO lt_clas_ids.
+      ls_id_range-low    = 'CO'.
+      APPEND ls_id_range TO lt_clas_ids.
+      ls_id_range-low    = 'CE'.
+      APPEND ls_id_range TO lt_clas_ids.
+      ls_id_range-low    = 'CT'.
+      APPEND ls_id_range TO lt_clas_ids.
+      select_prefix_chunked(
+        it_id_range     = lt_clas_ids
+        it_object_range = lt_clas_range ).
+    ENDIF.
+
+    IF lt_intf_range IS NOT INITIAL.
+      ls_id_range-sign   = 'I'.
+      ls_id_range-option = 'EQ'.
+      ls_id_range-low    = 'IA'.
+      APPEND ls_id_range TO lt_intf_ids.
+      ls_id_range-low    = 'IO'.
+      APPEND ls_id_range TO lt_intf_ids.
+      ls_id_range-low    = 'IE'.
+      APPEND ls_id_range TO lt_intf_ids.
+      select_prefix_chunked(
+        it_id_range     = lt_intf_ids
+        it_object_range = lt_intf_range ).
+    ENDIF.
+
+    gv_preloaded = abap_true.
+
+  ENDMETHOD.
 
 
   METHOD escape_name.
@@ -110,6 +390,8 @@ CLASS zcl_abapgit_longtexts IMPLEMENTATION.
 
     DATA: ls_longtext TYPE zif_abapgit_longtexts=>ty_longtext,
           lv_object   TYPE dokil-object,
+          lv_raw_obj  TYPE dokil-object,
+          lv_hit      TYPE abap_bool,
           lt_id_range TYPE ty_id_range,
           ls_id_range TYPE LINE OF ty_id_range,
           lt_dokil    TYPE zif_abapgit_definitions=>ty_dokil_tt.
@@ -119,10 +401,6 @@ CLASS zcl_abapgit_longtexts IMPLEMENTATION.
     IF iv_object_name CA '#'.
       zcx_abapgit_exception=>raise( |Invalid name for longtext: { iv_longtext_id } { iv_object_name }| ).
     ENDIF.
-
-    lv_object = escape_name(
-      iv_longtext_id = iv_longtext_id
-      iv_object_name = iv_object_name ).
 
     IF lines( it_dokil ) > 0.
 
@@ -135,16 +413,41 @@ CLASS zcl_abapgit_longtexts IMPLEMENTATION.
           ct_dokil          = lt_dokil ).
 
     ELSEIF iv_longtext_id IS NOT INITIAL.
-      ls_id_range-sign   = 'I'.
-      ls_id_range-option = 'EQ'.
-      ls_id_range-low    = iv_longtext_id.
-      INSERT ls_id_range INTO TABLE lt_id_range.
+      IF gv_preloaded = abap_true.
+        lv_raw_obj = iv_object_name.
+        READ TABLE gt_preloaded_keys TRANSPORTING NO FIELDS
+          WITH TABLE KEY id = iv_longtext_id object = lv_raw_obj.
+        IF sy-subrc = 0.
+          lv_hit = abap_true.
+          LOOP AT gt_preloaded_dokil ASSIGNING <ls_dokil>
+              WHERE id = iv_longtext_id AND object = lv_raw_obj.
+            APPEND <ls_dokil> TO lt_dokil.
+          ENDLOOP.
+          filter_dokil(
+            EXPORTING
+              io_i18n_params    = io_i18n_params
+              iv_main_lang_only = iv_main_lang_only
+            CHANGING
+              ct_dokil          = lt_dokil ).
+        ENDIF.
+      ENDIF.
 
-      lt_dokil = select_dokil(
-        it_id_range       = lt_id_range
-        iv_object         = lv_object
-        io_i18n_params    = io_i18n_params
-        iv_main_lang_only = iv_main_lang_only ).
+      IF lv_hit = abap_false.
+        lv_object = escape_name(
+          iv_longtext_id = iv_longtext_id
+          iv_object_name = iv_object_name ).
+
+        ls_id_range-sign   = 'I'.
+        ls_id_range-option = 'EQ'.
+        ls_id_range-low    = iv_longtext_id.
+        INSERT ls_id_range INTO TABLE lt_id_range.
+
+        lt_dokil = select_dokil(
+          it_id_range       = lt_id_range
+          iv_object         = lv_object
+          io_i18n_params    = io_i18n_params
+          iv_main_lang_only = iv_main_lang_only ).
+      ENDIF.
     ELSE.
 
       zcx_abapgit_exception=>raise( |serialize_longtexts parameter error| ).
@@ -592,18 +895,26 @@ CLASS zcl_abapgit_longtexts IMPLEMENTATION.
     DATA: lt_groups    TYPE STANDARD TABLE OF ty_group WITH DEFAULT KEY,
           ls_id_range  TYPE LINE OF ty_id_range,
           lv_object    TYPE dokil-object,
+          lv_raw_obj   TYPE dokil-object,
+          lv_prefix    TYPE c LENGTH 30,
+          lv_all_hit   TYPE abap_bool,
           lt_dokil     TYPE zif_abapgit_definitions=>ty_dokil_tt,
           lt_dokil_all TYPE zif_abapgit_definitions=>ty_dokil_tt,
+          lt_seen_ids  TYPE HASHED TABLE OF dokil-id WITH UNIQUE KEY table_line,
           lt_split     TYPE ty_dokil_by_id_tt,
           lt_longtexts TYPE zif_abapgit_longtexts=>ty_longtexts.
 
-    FIELD-SYMBOLS: <ls_id>    LIKE LINE OF it_longtext_ids,
-                   <ls_group> TYPE ty_group,
-                   <ls_split> LIKE LINE OF lt_split.
+    FIELD-SYMBOLS: <ls_id>     LIKE LINE OF it_longtext_ids,
+                   <ls_group>  TYPE ty_group,
+                   <ls_prefix> LIKE LINE OF gt_preloaded_prefix_dokil,
+                   <ls_split>  LIKE LINE OF lt_split.
 
     IF it_longtext_ids IS INITIAL.
       RETURN.
     ENDIF.
+
+    lv_all_hit = gv_preloaded.
+    lv_raw_obj = iv_object_name.
 
     LOOP AT it_longtext_ids ASSIGNING <ls_id>.
       IF <ls_id>-id IS INITIAL.
@@ -613,31 +924,60 @@ CLASS zcl_abapgit_longtexts IMPLEMENTATION.
         zcx_abapgit_exception=>raise( |Invalid name for longtext: { <ls_id>-id } { iv_object_name }| ).
       ENDIF.
 
-      lv_object = escape_name(
-        iv_longtext_id = <ls_id>-id
-        iv_object_name = iv_object_name ).
-
-      READ TABLE lt_groups ASSIGNING <ls_group> WITH KEY object = lv_object.
-      IF sy-subrc <> 0.
-        APPEND INITIAL LINE TO lt_groups ASSIGNING <ls_group>.
-        <ls_group>-object = lv_object.
+      IF lv_all_hit = abap_true.
+        READ TABLE gt_preloaded_prefix_keys TRANSPORTING NO FIELDS
+          WITH TABLE KEY id = <ls_id>-id object = lv_raw_obj.
+        IF sy-subrc <> 0.
+          lv_all_hit = abap_false.
+        ENDIF.
       ENDIF.
-
-      CLEAR ls_id_range.
-      ls_id_range-sign   = 'I'.
-      ls_id_range-option = 'EQ'.
-      ls_id_range-low    = <ls_id>-id.
-      INSERT ls_id_range INTO TABLE <ls_group>-id_range.
     ENDLOOP.
 
-    LOOP AT lt_groups ASSIGNING <ls_group>.
-      lt_dokil = select_dokil(
-        it_id_range    = <ls_group>-id_range
-        iv_object      = <ls_group>-object
-        io_i18n_params = io_i18n_params ).
+    IF lv_all_hit = abap_true.
+      lv_prefix = iv_object_name.
+      LOOP AT it_longtext_ids ASSIGNING <ls_id>.
+        INSERT <ls_id>-id INTO TABLE lt_seen_ids.
+        IF sy-subrc <> 0.
+          CONTINUE.
+        ENDIF.
+        LOOP AT gt_preloaded_prefix_dokil ASSIGNING <ls_prefix>
+            WHERE id = <ls_id>-id AND prefix = lv_prefix.
+          APPEND <ls_prefix>-dokil TO lt_dokil_all.
+        ENDLOOP.
+      ENDLOOP.
+      filter_dokil(
+        EXPORTING
+          io_i18n_params = io_i18n_params
+        CHANGING
+          ct_dokil       = lt_dokil_all ).
+    ELSE.
+      LOOP AT it_longtext_ids ASSIGNING <ls_id>.
+        lv_object = escape_name(
+          iv_longtext_id = <ls_id>-id
+          iv_object_name = iv_object_name ).
 
-      APPEND LINES OF lt_dokil TO lt_dokil_all.
-    ENDLOOP.
+        READ TABLE lt_groups ASSIGNING <ls_group> WITH KEY object = lv_object.
+        IF sy-subrc <> 0.
+          APPEND INITIAL LINE TO lt_groups ASSIGNING <ls_group>.
+          <ls_group>-object = lv_object.
+        ENDIF.
+
+        CLEAR ls_id_range.
+        ls_id_range-sign   = 'I'.
+        ls_id_range-option = 'EQ'.
+        ls_id_range-low    = <ls_id>-id.
+        INSERT ls_id_range INTO TABLE <ls_group>-id_range.
+      ENDLOOP.
+
+      LOOP AT lt_groups ASSIGNING <ls_group>.
+        lt_dokil = select_dokil(
+          it_id_range    = <ls_group>-id_range
+          iv_object      = <ls_group>-object
+          io_i18n_params = io_i18n_params ).
+
+        APPEND LINES OF lt_dokil TO lt_dokil_all.
+      ENDLOOP.
+    ENDIF.
 
     IF lt_dokil_all IS INITIAL.
       RETURN.
