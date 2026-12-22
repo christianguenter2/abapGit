@@ -91,12 +91,14 @@ CLASS zcl_abapgit_git_pack DEFINITION
   PROTECTED SECTION.
   PRIVATE SECTION.
 
+    TYPES ty_zlib TYPE x LENGTH 2.
+
     CONSTANTS:
       c_pack_start TYPE x LENGTH 4 VALUE '5041434B' ##NO_TEXT.
     CONSTANTS:
-      c_zlib       TYPE x LENGTH 2 VALUE '789C' ##NO_TEXT.
+      c_zlib       TYPE ty_zlib VALUE '789C' ##NO_TEXT.
     CONSTANTS:
-      c_zlib_hmm   TYPE x LENGTH 2 VALUE '7801' ##NO_TEXT.
+      c_zlib_hmm   TYPE ty_zlib VALUE '7801' ##NO_TEXT.
     CONSTANTS:                                                    " PACK
       c_version    TYPE x LENGTH 4 VALUE '00000002' ##NO_TEXT.
 
@@ -134,11 +136,27 @@ CLASS zcl_abapgit_git_pack DEFINITION
     CLASS-METHODS decompress_object
       IMPORTING
         !iv_expected     TYPE i
+        !iv_zlib         TYPE ty_zlib
       CHANGING
         !cv_data         TYPE xstring
         !cv_decompressed TYPE xstring
       RAISING
         zcx_abapgit_exception .
+    CLASS-METHODS find_end_by_next_object
+      IMPORTING
+        !iv_data         TYPE xstring
+        !iv_zlib         TYPE ty_zlib
+        !iv_expected     TYPE i
+      EXPORTING
+        !ev_end          TYPE i
+        !ev_decompressed TYPE xstring
+      RAISING
+        zcx_abapgit_exception .
+    CLASS-METHODS inflate
+      IMPORTING
+        !iv_data               TYPE xstring
+      RETURNING
+        VALUE(rv_decompressed) TYPE xstring .
     CLASS-METHODS find_zlib_end
       IMPORTING
         !iv_data         TYPE xstring
@@ -172,7 +190,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
     DATA: lv_x              TYPE x,
           lv_data           TYPE xstring,
           lv_type           TYPE c LENGTH 6,
-          lv_zlib           TYPE x LENGTH 2,
+          lv_zlib           TYPE ty_zlib,
           lv_objects        TYPE i,
           lv_len            TYPE i,
           lv_sha1           TYPE zif_abapgit_git_definitions=>ty_sha1,
@@ -235,6 +253,7 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       decompress_object(
         EXPORTING
           iv_expected     = lv_expected
+          iv_zlib         = lv_zlib
         CHANGING
           cv_data         = lv_data
           cv_decompressed = lv_decompressed ).
@@ -453,6 +472,19 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
           lv_compressed_len TYPE i,
           lv_end            TYPE i.
 
+    find_end_by_next_object(
+      EXPORTING
+        iv_data         = cv_data
+        iv_zlib         = iv_zlib
+        iv_expected     = iv_expected
+      IMPORTING
+        ev_end          = lv_end
+        ev_decompressed = cv_decompressed ).
+    IF lv_end > 0.
+      cv_data = cv_data+lv_end.
+      RETURN.
+    ENDIF.
+
     " Data the kernel cannot decompress takes the fallback below
     TRY.
         cl_abap_gzip=>decompress_binary(
@@ -658,6 +690,104 @@ CLASS zcl_abapgit_git_pack IMPLEMENTATION.
       lv_hex20 = to_upper( <ls_node>-sha1 ).
       CONCATENATE rv_data lv_xstring lc_null lv_hex20 INTO rv_data IN BYTE MODE.
     ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD find_end_by_next_object.
+
+* The kernel does not tell where a zlib stream ends, but the next object does: decompressing
+* it gives its size, and the size gives the exact bytes of its pack header. If these bytes
+* are found in front of the next zlib header, the stream ends 4 bytes (Adler-32) before them.
+*
+* The zlib header can also occur by chance inside the stream. Then the data in front of it is
+* incomplete and the search goes on. If the next object was missed (for example because it has
+* another zlib header), the stream is already complete at least 9 bytes earlier: Adler-32 (4),
+* pack header (1), zlib header (2) and DEFLATE stream (2). Then the caller has to find the end.
+*
+* Copying the rest of the pack for every object is expensive, so only a part of it is used to
+* decompress the next object. A larger object counts as missed.
+
+    CONSTANTS: lc_max_hits   TYPE i VALUE 100,
+               lc_min_object TYPE i VALUE 9,
+               lc_max_part   TYPE i VALUE 262144,
+               lc_type_bits  TYPE x LENGTH 1 VALUE '70'.
+
+    DATA: lv_from   TYPE i,
+          lv_zlib   TYPE i,
+          lv_pos    TYPE i,
+          lv_len    TYPE i,
+          lv_part   TYPE xstring,
+          lv_header TYPE xstring,
+          lv_found  TYPE xstring.
+
+    ev_end = -1.
+    CLEAR ev_decompressed.
+
+    DO lc_max_hits TIMES.
+      FIND FIRST OCCURRENCE OF iv_zlib IN SECTION OFFSET lv_from OF iv_data
+        IN BYTE MODE MATCH OFFSET lv_zlib.
+      IF sy-subrc <> 0.
+        RETURN.
+      ENDIF.
+      lv_from = lv_zlib + 2.
+
+      lv_len = nmin( val1 = xstrlen( iv_data ) - lv_from
+                     val2 = lc_max_part ).
+      lv_part = iv_data+lv_from(lv_len).
+      " Type REF_DELTA has all type bits set
+      lv_header = type_and_length(
+        iv_type   = zif_abapgit_git_definitions=>c_type-ref_d
+        iv_length = xstrlen( inflate( lv_part ) ) ).
+      lv_len = xstrlen( lv_header ).
+
+      DO 2 TIMES.
+        lv_pos = lv_zlib - lv_len.
+        IF sy-index = 1.
+          lv_pos = lv_pos - 20. " REF_DELTA: SHA-1 of the base object follows the pack header
+        ENDIF.
+        IF lv_pos < 6. " DEFLATE stream (2) and Adler-32 (4)
+          CONTINUE.
+        ENDIF.
+        lv_found = iv_data+lv_pos(lv_len).
+        IF sy-index = 2.
+          lv_found = lv_found BIT-OR lc_type_bits.
+        ENDIF.
+        IF lv_found <> lv_header.
+          CONTINUE.
+        ENDIF.
+
+        lv_pos = lv_pos - 4.
+        lv_part = iv_data(lv_pos).
+        ev_decompressed = inflate( lv_part ).
+        IF xstrlen( ev_decompressed ) = iv_expected.
+          lv_len = lv_pos - lc_min_object.
+          IF lv_len > 0.
+            lv_part = iv_data(lv_len).
+            IF xstrlen( inflate( lv_part ) ) = iv_expected.
+              RETURN.
+            ENDIF.
+          ENDIF.
+          ev_end = lv_pos.
+          RETURN.
+        ENDIF.
+      ENDDO.
+    ENDDO.
+
+  ENDMETHOD.
+
+
+  METHOD inflate.
+
+    TRY.
+        cl_abap_gzip=>decompress_binary(
+          EXPORTING
+            gzip_in = iv_data
+          IMPORTING
+            raw_out = rv_decompressed ).
+      CATCH cx_sy_compression_error cx_sy_buffer_overflow.
+        CLEAR rv_decompressed.
+    ENDTRY.
 
   ENDMETHOD.
 
