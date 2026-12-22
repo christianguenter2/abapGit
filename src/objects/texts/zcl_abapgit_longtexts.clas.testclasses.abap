@@ -75,7 +75,9 @@ CLASS ltcl_longtexts DEFINITION FOR TESTING RISK LEVEL HARMLESS
       serialize_multiple_invalid FOR TESTING,
       serialize_multiple_empty_id FOR TESTING,
       split_by_id FOR TESTING,
-      split_by_id_default_name FOR TESTING.
+      split_by_id_default_name FOR TESTING,
+      preload_and_clear FOR TESTING RAISING zcx_abapgit_exception,
+      preload_preserves_pk_order FOR TESTING.
 
 ENDCLASS.
 
@@ -89,6 +91,7 @@ CLASS ltcl_longtexts IMPLEMENTATION.
 
   METHOD teardown.
     DATA li_environment TYPE REF TO zif_abapgit_environment.
+    zcl_abapgit_longtexts=>clear_preload( ).
     zcl_abapgit_injector=>set_environment( li_environment ).
   ENDMETHOD.
 
@@ -489,6 +492,77 @@ CLASS ltcl_longtexts IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = ls_split-name
       exp = 'LONGTEXTS' ).
+
+  ENDMETHOD.
+
+  METHOD preload_and_clear.
+
+    DATA lt_tadir       TYPE zif_abapgit_definitions=>ty_tadir_tt.
+    DATA ls_tadir       LIKE LINE OF lt_tadir.
+    DATA lt_empty_dokil TYPE zif_abapgit_definitions=>ty_dokil_tt.
+    DATA lt_longtexts   TYPE zif_abapgit_longtexts=>ty_longtexts.
+
+    ls_tadir-object   = 'DTEL'.
+    ls_tadir-obj_name = 'ZTEST_PRELOAD_DTEL'.
+    APPEND ls_tadir TO lt_tadir.
+
+    ls_tadir-object   = 'TABL'.
+    ls_tadir-obj_name = 'ZTEST_PRELOAD_TABL'.
+    APPEND ls_tadir TO lt_tadir.
+
+    zcl_abapgit_longtexts=>preload( lt_tadir ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = zcl_abapgit_longtexts=>gv_preloaded
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( zcl_abapgit_longtexts=>gt_preloaded_keys )
+      exp = 3 ).
+
+    lt_longtexts = mo_cut->read(
+      iv_object_name = 'ZTEST_PRELOAD_DTEL'
+      iv_longtext_id = 'DE'
+      it_dokil       = lt_empty_dokil ).
+    cl_abap_unit_assert=>assert_initial( lt_longtexts ).
+
+    zcl_abapgit_longtexts=>clear_preload( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = zcl_abapgit_longtexts=>gv_preloaded
+      exp = abap_false ).
+    cl_abap_unit_assert=>assert_initial( zcl_abapgit_longtexts=>gt_preloaded_keys ).
+
+  ENDMETHOD.
+
+  METHOD preload_preserves_pk_order.
+
+    DATA ls_dokil TYPE dokil.
+    DATA lt_act   TYPE STANDARD TABLE OF dokil-langu WITH DEFAULT KEY.
+    DATA lt_exp   TYPE STANDARD TABLE OF dokil-langu WITH DEFAULT KEY.
+    FIELD-SYMBOLS <ls_row> TYPE dokil.
+
+    ls_dokil-id     = 'DE'.
+    ls_dokil-object = 'ZTEST_ORDER'.
+    ls_dokil-typ    = 'E'.
+
+    ls_dokil-langu  = 'F'.
+    INSERT ls_dokil INTO TABLE zcl_abapgit_longtexts=>gt_preloaded_dokil.
+    ls_dokil-langu  = 'D'.
+    INSERT ls_dokil INTO TABLE zcl_abapgit_longtexts=>gt_preloaded_dokil.
+    ls_dokil-langu  = 'E'.
+    INSERT ls_dokil INTO TABLE zcl_abapgit_longtexts=>gt_preloaded_dokil.
+
+    LOOP AT zcl_abapgit_longtexts=>gt_preloaded_dokil ASSIGNING <ls_row>
+        WHERE id = 'DE' AND object = 'ZTEST_ORDER'.
+      APPEND <ls_row>-langu TO lt_act.
+    ENDLOOP.
+
+    APPEND 'D' TO lt_exp.
+    APPEND 'E' TO lt_exp.
+    APPEND 'F' TO lt_exp.
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lt_act
+      exp = lt_exp ).
 
   ENDMETHOD.
 
