@@ -1093,12 +1093,15 @@ CLASS ltd_batch_serializer DEFINITION INHERITING FROM zcl_abapgit_serialize FINA
     DATA mv_stall TYPE abap_bool.
     " This many waits deliver nothing before tasks finish again
     DATA mv_stalled_waits TYPE i.
+    " Objects to report as inactive from preload_inactive
+    DATA mt_fake_inactive TYPE zcl_abapgit_objects_activation=>ty_item_keys.
 
   PROTECTED SECTION.
     METHODS determine_max_processes REDEFINITION.
     METHODS determine_batch_size REDEFINITION.
     METHODS filter_unsupported_objects REDEFINITION.
     METHODS filter_ignored_objects REDEFINITION.
+    METHODS preload_inactive REDEFINITION.
     METHODS run_batch REDEFINITION.
     METHODS wait_for_callback REDEFINITION.
 
@@ -1130,6 +1133,30 @@ CLASS ltd_batch_serializer IMPLEMENTATION.
 
   METHOD filter_ignored_objects.
     RETURN.
+  ENDMETHOD.
+
+  METHOD preload_inactive.
+
+    DATA: ls_key TYPE zcl_abapgit_objects_activation=>ty_item_key.
+
+    FIELD-SYMBOLS <ls_tadir> LIKE LINE OF it_tadir.
+
+    mt_inactive = mt_fake_inactive.
+    CLEAR mt_inactive_checked.
+    mv_inactive_checked = abap_true.
+
+    LOOP AT it_tadir ASSIGNING <ls_tadir>.
+      ls_key-obj_type = <ls_tadir>-object.
+      ls_key-obj_name = <ls_tadir>-obj_name.
+      INSERT ls_key INTO TABLE mt_inactive_checked.
+    ENDLOOP.
+
+    IF iv_max = 1.
+      zcl_abapgit_objects_activation=>set_inactive_cache(
+        it_checked  = mt_inactive_checked
+        it_inactive = mt_inactive ).
+    ENDIF.
+
   ENDMETHOD.
 
   METHOD run_batch.
@@ -1229,7 +1256,8 @@ CLASS ltcl_serialize_batch_tasks DEFINITION FOR TESTING DURATION SHORT RISK LEVE
       slow_batch_waited_for FOR TESTING RAISING zcx_abapgit_exception,
       slow_single_object_raises FOR TESTING,
       prefetch_wave_notifies FOR TESTING RAISING zcx_abapgit_exception,
-      prefetch_wave_capped FOR TESTING RAISING zcx_abapgit_exception.
+      prefetch_wave_capped FOR TESTING RAISING zcx_abapgit_exception,
+      inactive_flag_passed_to_batch FOR TESTING RAISING zcx_abapgit_exception.
 
 ENDCLASS.
 
@@ -1497,6 +1525,55 @@ CLASS ltcl_serialize_batch_tasks IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = lines( lt_first )
       exp = 40 ).
+
+  ENDMETHOD.
+
+  METHOD inactive_flag_passed_to_batch.
+
+    DATA: ls_key      TYPE zcl_abapgit_objects_activation=>ty_item_key,
+          lt_objects  TYPE zcl_abapgit_serialize=>ty_parallel_objects,
+          ls_object   LIKE LINE OF lt_objects,
+          lv_next_idx TYPE i.
+
+    ls_key-obj_type = 'PROG'.
+    ls_key-obj_name = 'ZABAPGIT_BATCH_2'.
+    INSERT ls_key INTO TABLE mo_cut->mt_fake_inactive.
+
+    mo_cut->serialize(
+      it_tadir = given_programs( 10 )
+      ii_log   = mi_log ).
+
+    READ TABLE mo_cut->mt_dispatched INTO lt_objects INDEX 1.
+    cl_abap_unit_assert=>assert_subrc( ).
+
+    READ TABLE lt_objects INTO ls_object INDEX 1.
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_object-active_checked
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_object-inactive
+      exp = abap_false ).
+
+    READ TABLE lt_objects INTO ls_object INDEX 2.
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_object-active_checked
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_object-inactive
+      exp = abap_true ).
+
+    " Small runs (< 10 objects) skip preload_inactive to avoid scanning DWINACTIV
+    lv_next_idx = lines( mo_cut->mt_dispatched ) + 1.
+    mo_cut->serialize(
+      it_tadir = given_programs( 2 )
+      ii_log   = mi_log ).
+
+    READ TABLE mo_cut->mt_dispatched INTO lt_objects INDEX lv_next_idx.
+    cl_abap_unit_assert=>assert_subrc( ).
+    READ TABLE lt_objects INTO ls_object INDEX 1.
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_object-active_checked
+      exp = abap_false ).
 
   ENDMETHOD.
 

@@ -10,6 +10,8 @@ CLASS zcl_abapgit_serialize DEFINITION
       BEGIN OF ty_parallel_object,
         tadir              TYPE zif_abapgit_definitions=>ty_tadir,
         main_language_only TYPE abap_bool,
+        active_checked     TYPE abap_bool,
+        inactive           TYPE abap_bool,
       END OF ty_parallel_object,
       ty_parallel_objects TYPE STANDARD TABLE OF ty_parallel_object WITH DEFAULT KEY,
       BEGIN OF ty_parallel_result,
@@ -93,6 +95,9 @@ CLASS zcl_abapgit_serialize DEFINITION
     DATA mt_wo_translation_patterns TYPE string_table.
     DATA mt_tasks TYPE ty_tasks.
     DATA mt_retry TYPE ty_parallel_objects.
+    DATA mv_inactive_checked TYPE abap_bool.
+    DATA mt_inactive TYPE zcl_abapgit_objects_activation=>ty_item_keys.
+    DATA mt_inactive_checked TYPE zcl_abapgit_objects_activation=>ty_item_keys.
 
     METHODS add_apack
       IMPORTING
@@ -157,6 +162,12 @@ CLASS zcl_abapgit_serialize DEFINITION
     METHODS finish_batches
       IMPORTING
         !iv_max TYPE i
+      RAISING
+        zcx_abapgit_exception.
+    METHODS preload_inactive
+      IMPORTING
+        !it_tadir TYPE zif_abapgit_definitions=>ty_tadir_tt
+        !iv_max   TYPE i
       RAISING
         zcx_abapgit_exception.
     METHODS run_sequential
@@ -971,7 +982,7 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
     FIELD-SYMBOLS <ls_tadir> LIKE LINE OF it_tadir.
 
 
-    CLEAR: mt_files, mt_tasks, mt_retry.
+    CLEAR: mt_files, mt_tasks, mt_retry, mt_inactive, mt_inactive_checked, mv_inactive_checked.
     gv_run = gv_run + 1.
 
     lv_max = determine_max_processes( iv_force_sequential = iv_force_sequential
@@ -1006,57 +1017,69 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
       iv_text  = 'Serialize:'
       iv_count = lv_count )->start( ).
 
-    LOOP AT lt_tadir ASSIGNING <ls_tadir>.
-      lv_index = sy-tabix.
-      IF lv_max = 1 OR is_no_parallel( <ls_tadir>-object ) = abap_true.
-        li_progress->show(
-          iv_current = lv_index
-          iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } thread| ).
-        run_sequential( <ls_tadir> ).
-      ELSE.
-        APPEND to_parallel_object( <ls_tadir> ) TO lt_batch.
-        IF lines( lt_batch ) >= lv_batch_size.
-          li_progress->show(
-            iv_current = lv_index
-            iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } threads| ).
+    TRY.
+        IF lv_count >= 10.
+          preload_inactive(
+            it_tadir = lt_tadir
+            iv_max   = lv_max ).
+        ENDIF.
+
+        LOOP AT lt_tadir ASSIGNING <ls_tadir>.
+          lv_index = sy-tabix.
+          IF lv_max = 1 OR is_no_parallel( <ls_tadir>-object ) = abap_true.
+            li_progress->show(
+              iv_current = lv_index
+              iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } thread| ).
+            run_sequential( <ls_tadir> ).
+          ELSE.
+            APPEND to_parallel_object( <ls_tadir> ) TO lt_batch.
+            IF lines( lt_batch ) >= lv_batch_size.
+              li_progress->show(
+                iv_current = lv_index
+                iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } threads| ).
+              wait_for_batches( 1 ).
+              run_batch(
+                it_objects = lt_batch
+                iv_task    = |{ lv_index }| ).
+              CLEAR lt_batch.
+              lv_parallel_started = abap_true.
+              IF iv_prefetch_wave = abap_true AND lv_parallel_notified = abap_false.
+                lv_first_wave_batches = lv_first_wave_batches + 1.
+                IF lv_first_wave_batches >= lv_max.
+                  lv_parallel_notified = abap_true.
+                  RAISE EVENT parallel_started.
+                  li_progress->set_total( lv_count ).
+                  lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
+                                                        iv_processes = lv_max ).
+                ENDIF.
+              ELSE.
+                lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
+                                                      iv_processes = lv_max ).
+              ENDIF.
+            ENDIF.
+          ENDIF.
+        ENDLOOP.
+
+        IF lt_batch IS NOT INITIAL.
           wait_for_batches( 1 ).
           run_batch(
             it_objects = lt_batch
-            iv_task    = |{ lv_index }| ).
-          CLEAR lt_batch.
+            iv_task    = |{ lv_count }-last| ).
           lv_parallel_started = abap_true.
-          IF iv_prefetch_wave = abap_true AND lv_parallel_notified = abap_false.
-            lv_first_wave_batches = lv_first_wave_batches + 1.
-            IF lv_first_wave_batches >= lv_max.
-              lv_parallel_notified = abap_true.
-              RAISE EVENT parallel_started.
-              li_progress->set_total( lv_count ).
-              lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
-                                                    iv_processes = lv_max ).
-            ENDIF.
-          ELSE.
-            lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
-                                                  iv_processes = lv_max ).
-          ENDIF.
         ENDIF.
-      ENDIF.
-    ENDLOOP.
 
-    IF lt_batch IS NOT INITIAL.
-      wait_for_batches( 1 ).
-      run_batch(
-        it_objects = lt_batch
-        iv_task    = |{ lv_count }-last| ).
-      lv_parallel_started = abap_true.
-    ENDIF.
+        IF iv_prefetch_wave = abap_true AND lv_parallel_notified = abap_false AND lv_parallel_started = abap_true.
+          lv_parallel_notified = abap_true.
+          RAISE EVENT parallel_started.
+          li_progress->set_total( lv_count ).
+        ENDIF.
 
-    IF iv_prefetch_wave = abap_true AND lv_parallel_notified = abap_false AND lv_parallel_started = abap_true.
-      lv_parallel_notified = abap_true.
-      RAISE EVENT parallel_started.
-      li_progress->set_total( lv_count ).
-    ENDIF.
+        finish_batches( lv_max ).
+      CLEANUP.
+        zcl_abapgit_objects_activation=>clear_inactive_cache( ).
+    ENDTRY.
 
-    finish_batches( lv_max ).
+    zcl_abapgit_objects_activation=>clear_inactive_cache( ).
 
     li_progress->off( ).
 
@@ -1064,6 +1087,45 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
     FREE mt_files.
 
     lo_timer->end( abap_true ).
+
+  ENDMETHOD.
+
+
+  METHOD preload_inactive.
+
+    DATA: lt_items       TYPE zif_abapgit_definitions=>ty_items_tt,
+          ls_item        TYPE zif_abapgit_definitions=>ty_item,
+          lv_need_static TYPE abap_bool.
+
+    FIELD-SYMBOLS <ls_tadir> LIKE LINE OF it_tadir.
+
+    lv_need_static = boolc( iv_max = 1 ).
+    LOOP AT it_tadir ASSIGNING <ls_tadir>.
+      ls_item-devclass  = <ls_tadir>-devclass.
+      ls_item-obj_type  = <ls_tadir>-object.
+      ls_item-obj_name  = <ls_tadir>-obj_name.
+      ls_item-srcsystem = <ls_tadir>-srcsystem.
+      ls_item-origlang  = <ls_tadir>-masterlang.
+      INSERT ls_item INTO TABLE lt_items.
+
+      IF lv_need_static = abap_false AND is_no_parallel( <ls_tadir>-object ) = abap_true.
+        lv_need_static = abap_true.
+      ENDIF.
+    ENDLOOP.
+
+    zcl_abapgit_objects_activation=>find_inactive(
+      EXPORTING
+        it_items    = lt_items
+      IMPORTING
+        et_checked  = mt_inactive_checked
+        et_inactive = mt_inactive ).
+    mv_inactive_checked = abap_true.
+
+    IF lv_need_static = abap_true.
+      zcl_abapgit_objects_activation=>set_inactive_cache(
+        it_checked  = mt_inactive_checked
+        it_inactive = mt_inactive ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -1076,6 +1138,17 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
       rs_object-main_language_only = zcl_abapgit_i18n_params=>match_obj_patterns(
         is_tadir                   = is_tadir
         it_wo_translation_patterns = mt_wo_translation_patterns ).
+    ENDIF.
+
+    IF mv_inactive_checked = abap_true.
+      READ TABLE mt_inactive_checked TRANSPORTING NO FIELDS
+        WITH TABLE KEY obj_type = is_tadir-object obj_name = is_tadir-obj_name.
+      IF sy-subrc = 0.
+        rs_object-active_checked = abap_true.
+        READ TABLE mt_inactive TRANSPORTING NO FIELDS
+          WITH TABLE KEY obj_type = is_tadir-object obj_name = is_tadir-obj_name.
+        rs_object-inactive = boolc( sy-subrc = 0 ).
+      ENDIF.
     ENDIF.
 
   ENDMETHOD.

@@ -19,7 +19,10 @@ FUNCTION z_abapgit_serialize_batch.
         ls_result      LIKE LINE OF lt_results,
         lx_error       TYPE REF TO zcx_abapgit_exception,
         ls_i18n_params TYPE zif_abapgit_definitions=>ty_i18n_params,
-        lv_all_mlo     TYPE abap_bool.
+        lv_all_mlo     TYPE abap_bool,
+        lt_checked     TYPE zcl_abapgit_objects_activation=>ty_item_keys,
+        lt_inactive    TYPE zcl_abapgit_objects_activation=>ty_item_keys,
+        ls_key         TYPE zcl_abapgit_objects_activation=>ty_item_key.
 
   FIELD-SYMBOLS <ls_object> LIKE LINE OF lt_objects.
 
@@ -39,6 +42,14 @@ FUNCTION z_abapgit_serialize_batch.
     IF <ls_object>-main_language_only = abap_false.
       lv_all_mlo = abap_false.
     ENDIF.
+    IF <ls_object>-active_checked = abap_true.
+      ls_key-obj_type = <ls_object>-tadir-object.
+      ls_key-obj_name = <ls_object>-tadir-obj_name.
+      INSERT ls_key INTO TABLE lt_checked.
+      IF <ls_object>-inactive = abap_true.
+        INSERT ls_key INTO TABLE lt_inactive.
+      ENDIF.
+    ENDIF.
   ENDLOOP.
   TRY.
       zcl_abapgit_longtexts=>preload(
@@ -47,6 +58,11 @@ FUNCTION z_abapgit_serialize_batch.
       zcl_abapgit_oo_base=>preload( lt_objects ).
       zcl_abapgit_sotr_handler=>preload( lt_tadir ).
       zcl_abapgit_sots_handler=>preload( lt_tadir ).
+      IF lt_checked IS NOT INITIAL.
+        zcl_abapgit_objects_activation=>set_inactive_cache(
+          it_checked  = lt_checked
+          it_inactive = lt_inactive ).
+      ENDIF.
 
       LOOP AT lt_objects ASSIGNING <ls_object>.
         CLEAR ls_result.
@@ -79,12 +95,14 @@ FUNCTION z_abapgit_serialize_batch.
       zcl_abapgit_oo_base=>clear_preload( ).
       zcl_abapgit_sotr_handler=>clear_preload( ).
       zcl_abapgit_sots_handler=>clear_preload( ).
+      zcl_abapgit_objects_activation=>clear_inactive_cache( ).
   ENDTRY.
 
   zcl_abapgit_longtexts=>clear_preload( ).
   zcl_abapgit_oo_base=>clear_preload( ).
   zcl_abapgit_sotr_handler=>clear_preload( ).
   zcl_abapgit_sots_handler=>clear_preload( ).
+  zcl_abapgit_objects_activation=>clear_inactive_cache( ).
 
   EXPORT data = lt_results TO DATA BUFFER ev_result.
 
