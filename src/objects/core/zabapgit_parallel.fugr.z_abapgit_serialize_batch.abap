@@ -32,6 +32,8 @@ FUNCTION z_abapgit_serialize_batch.
   ls_i18n_params-use_lxe               = iv_use_lxe.
   ls_i18n_params-translation_languages = it_translation_langs.
 
+  zcl_abapgit_serialize=>preload_batch( lt_objects ).
+
   LOOP AT lt_objects ASSIGNING <ls_object>.
     APPEND <ls_object>-tadir TO lt_tadir.
   ENDLOOP.
@@ -69,6 +71,8 @@ FUNCTION z_abapgit_serialize_batch.
   ENDTRY.
 
   zcl_abapgit_longtexts=>clear_preload( ).
+
+  zcl_abapgit_serialize=>clear_batch( ).
 
   EXPORT data = lt_results TO DATA BUFFER ev_result.
 

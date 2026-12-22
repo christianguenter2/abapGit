@@ -9,6 +9,27 @@ CLASS zcl_abapgit_oo_base DEFINITION
     CONSTANTS c_cp_program_type TYPE c LENGTH 1 VALUE 'K'.
     CONSTANTS c_include_program_type TYPE c LENGTH 1 VALUE 'I'.
     CONSTANTS c_ip_program_type TYPE c LENGTH 1 VALUE 'J'.
+
+    CLASS-METHODS preload
+      IMPORTING
+        !it_objects TYPE zcl_abapgit_serialize=>ty_parallel_objects.
+    CLASS-METHODS clear_preload.
+    CLASS-METHODS get_textpool_languages
+      IMPORTING
+        !iv_prog            TYPE progname
+        !iv_main_langu      TYPE sy-langu
+        !it_langu_filter    TYPE zif_abapgit_environment=>ty_system_language_filter
+      RETURNING
+        VALUE(rt_languages) TYPE zif_abapgit_definitions=>ty_sap_langu_tab.
+    CLASS-METHODS get_docu_languages
+      IMPORTING
+        !iv_id              TYPE dokhl-id
+        !iv_clsname         TYPE seoclsname
+        !iv_main_langu      TYPE sy-langu
+        !it_langu_filter    TYPE zif_abapgit_environment=>ty_system_language_filter OPTIONAL
+      RETURNING
+        VALUE(rt_languages) TYPE zif_abapgit_definitions=>ty_sap_langu_tab.
+
   PROTECTED SECTION.
     CLASS-METHODS:
       convert_attrib_to_vseoattrib
@@ -17,7 +38,41 @@ CLASS zcl_abapgit_oo_base DEFINITION
         RETURNING VALUE(rt_vseoattrib) TYPE seoo_attributes_r.
 
   PRIVATE SECTION.
+    TYPES:
+      BEGIN OF ty_d010tinf,
+        prog     TYPE progname,
+        language TYPE spras,
+      END OF ty_d010tinf,
+      BEGIN OF ty_dokhl_key,
+        id     TYPE dokhl-id,
+        object TYPE dokhl-object,
+      END OF ty_dokhl_key,
+      BEGIN OF ty_dokhl,
+        id     TYPE dokhl-id,
+        object TYPE dokhl-object,
+        langu  TYPE dokhl-langu,
+      END OF ty_dokhl,
+      BEGIN OF ty_preloaded_attr,
+        clsname   TYPE seoclsname,
+        cmpname   TYPE seocmpname,
+        attbusobj TYPE seobusobj,
+        attkeyfld TYPE seokeyfld,
+        exposure  TYPE seoexpose,
+      END OF ty_preloaded_attr,
+
+      " Keep the requested keys even when a query returns no rows.
+      BEGIN OF ty_batch,
+        classes    TYPE HASHED TABLE OF seoclsname WITH UNIQUE KEY table_line,
+        classpools TYPE HASHED TABLE OF progname WITH UNIQUE KEY table_line,
+        docu_keys  TYPE HASHED TABLE OF ty_dokhl_key WITH UNIQUE KEY id object,
+        d010tinf   TYPE SORTED TABLE OF ty_d010tinf WITH UNIQUE KEY prog language,
+        dokhl      TYPE SORTED TABLE OF ty_dokhl WITH UNIQUE KEY id object langu,
+        attributes TYPE SORTED TABLE OF ty_preloaded_attr WITH NON-UNIQUE KEY clsname cmpname,
+      END OF ty_batch.
+
     CONSTANTS c_docu_state_active TYPE dokstate VALUE 'A'. " See include SDOC_CONSTANTS
+
+    CLASS-DATA gs_batch TYPE ty_batch.
 
     DATA mv_skip_test_classes TYPE abap_bool .
 
@@ -26,6 +81,106 @@ ENDCLASS.
 
 
 CLASS ZCL_ABAPGIT_OO_BASE IMPLEMENTATION.
+
+
+  METHOD clear_preload.
+
+    CLEAR gs_batch.
+
+  ENDMETHOD.
+
+
+  METHOD get_docu_languages.
+
+    FIELD-SYMBOLS <ls_row> LIKE LINE OF gs_batch-dokhl.
+
+    READ TABLE gs_batch-docu_keys TRANSPORTING NO FIELDS
+      WITH TABLE KEY id = iv_id object = iv_clsname.
+    IF sy-subrc = 0.
+      LOOP AT gs_batch-dokhl ASSIGNING <ls_row> WHERE id = iv_id AND object = iv_clsname.
+        APPEND <ls_row>-langu TO rt_languages.
+      ENDLOOP.
+    ELSE.
+      SELECT DISTINCT langu FROM dokhl INTO TABLE rt_languages
+        WHERE id     = iv_id
+          AND object = iv_clsname
+        ORDER BY langu.
+    ENDIF.
+
+    DELETE rt_languages WHERE table_line NOT IN it_langu_filter OR table_line = iv_main_langu.
+
+  ENDMETHOD.
+
+
+  METHOD get_textpool_languages.
+
+    FIELD-SYMBOLS <ls_row> LIKE LINE OF gs_batch-d010tinf.
+
+    READ TABLE gs_batch-classpools TRANSPORTING NO FIELDS WITH TABLE KEY table_line = iv_prog.
+    IF sy-subrc = 0.
+      LOOP AT gs_batch-d010tinf ASSIGNING <ls_row> WHERE prog = iv_prog.
+        APPEND <ls_row>-language TO rt_languages.
+      ENDLOOP.
+    ELSE.
+      SELECT DISTINCT language FROM d010tinf INTO TABLE rt_languages
+        WHERE r3state = 'A'
+          AND prog    = iv_prog
+        ORDER BY language.
+    ENDIF.
+
+    DELETE rt_languages WHERE table_line NOT IN it_langu_filter AND table_line <> iv_main_langu.
+
+  ENDMETHOD.
+
+
+  METHOD preload.
+
+    DATA: ls_docu_key TYPE ty_dokhl_key,
+          lv_clsname  TYPE seoclsname.
+
+    FIELD-SYMBOLS <ls_object> LIKE LINE OF it_objects.
+
+    clear_preload( ).
+
+    LOOP AT it_objects ASSIGNING <ls_object>.
+      lv_clsname = <ls_object>-tadir-obj_name.
+      CASE <ls_object>-tadir-object.
+        WHEN 'CLAS'.
+          ls_docu_key-id = 'CL'.
+          INSERT lv_clsname INTO TABLE gs_batch-classes.
+          INSERT cl_oo_classname_service=>get_classpool_name( lv_clsname ) INTO TABLE gs_batch-classpools.
+        WHEN 'INTF'.
+          ls_docu_key-id = 'IF'.
+        WHEN OTHERS.
+          CONTINUE.
+      ENDCASE.
+      ls_docu_key-object = lv_clsname.
+      INSERT ls_docu_key INTO TABLE gs_batch-docu_keys.
+    ENDLOOP.
+
+    IF gs_batch-docu_keys IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    SELECT id object langu FROM dokhl INTO TABLE gs_batch-dokhl
+      FOR ALL ENTRIES IN gs_batch-docu_keys
+      WHERE id     = gs_batch-docu_keys-id
+        AND object = gs_batch-docu_keys-object. "#EC CI_SUBRC
+
+    IF gs_batch-classes IS NOT INITIAL.
+      SELECT prog language FROM d010tinf INTO TABLE gs_batch-d010tinf
+        FOR ALL ENTRIES IN gs_batch-classpools
+        WHERE prog    = gs_batch-classpools-table_line
+          AND r3state = 'A'. "#EC CI_SUBRC
+
+      SELECT clsname cmpname attbusobj attkeyfld exposure FROM seocompodf INTO TABLE gs_batch-attributes
+        FOR ALL ENTRIES IN gs_batch-classes
+        WHERE clsname = gs_batch-classes-table_line
+          AND ( attbusobj <> space OR attkeyfld <> space )
+          AND version = '1'. "#EC CI_SUBRC
+    ENDIF.
+
+  ENDMETHOD.
 
 
   METHOD convert_attrib_to_vseoattrib.
@@ -140,6 +295,18 @@ CLASS ZCL_ABAPGIT_OO_BASE IMPLEMENTATION.
 
 
   METHOD zif_abapgit_oo_object_fnc~read_attributes.
+    DATA ls_attr LIKE LINE OF rt_attributes.
+    FIELD-SYMBOLS <ls_preloaded> LIKE LINE OF gs_batch-attributes.
+
+    READ TABLE gs_batch-classes TRANSPORTING NO FIELDS WITH TABLE KEY table_line = iv_object_name.
+    IF sy-subrc = 0.
+      LOOP AT gs_batch-attributes ASSIGNING <ls_preloaded> WHERE clsname = iv_object_name.
+        MOVE-CORRESPONDING <ls_preloaded> TO ls_attr.
+        APPEND ls_attr TO rt_attributes.
+      ENDLOOP.
+      RETURN.
+    ENDIF.
+
     SELECT cmpname attbusobj attkeyfld exposure
       FROM seocompodf
       INTO CORRESPONDING FIELDS OF TABLE rt_attributes
@@ -217,6 +384,16 @@ CLASS ZCL_ABAPGIT_OO_BASE IMPLEMENTATION.
   METHOD zif_abapgit_oo_object_fnc~read_documentation.
     DATA: lv_state TYPE dokstate,
           lt_lines TYPE tlinetab.
+
+    READ TABLE gs_batch-docu_keys TRANSPORTING NO FIELDS
+      WITH TABLE KEY id = iv_id object = iv_object_name.
+    IF sy-subrc = 0.
+      READ TABLE gs_batch-dokhl TRANSPORTING NO FIELDS
+        WITH TABLE KEY id = iv_id object = iv_object_name langu = iv_language.
+      IF sy-subrc <> 0.
+        RETURN.
+      ENDIF.
+    ENDIF.
 
     CALL FUNCTION 'DOCU_GET'
       EXPORTING

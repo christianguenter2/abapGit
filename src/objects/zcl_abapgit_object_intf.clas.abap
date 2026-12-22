@@ -493,13 +493,10 @@ CLASS zcl_abapgit_object_intf IMPLEMENTATION.
 
     " Select all active translations of documentation
     " Skip main language - it was already serialized
-    SELECT DISTINCT langu
-      INTO TABLE lt_langu_additional
-      FROM dokhl
-      WHERE id     = c_longtext_id-interface
-        AND object = ls_clskey-clsname
-        AND langu  <> mv_language
-      ORDER BY langu.
+    lt_langu_additional = zcl_abapgit_oo_base=>get_docu_languages(
+      iv_id           = c_longtext_id-interface
+      iv_clsname      = ls_clskey-clsname
+      iv_main_langu   = mv_language ).
 
     ls_intf-docu = serialize_docu(
       iv_clsname          = ls_clskey-clsname
