@@ -163,6 +163,12 @@ CLASS zcl_abapgit_stage_logic IMPLEMENTATION.
       it_local      = rs_files-local
       it_remote     = rs_files-remote ).
 
+    IF zcl_abapgit_repo_status=>is_dot_abapgit_outdated( it_local      = rs_files-local
+                                                         ii_obj_filter = ii_obj_filter ) = abap_true.
+      " CALCULATE has just updated .abapgit.xml, so other remote files may be ignored now
+      rs_files-remote = ii_repo_online->get_files_remote( iv_ignore_files = abap_true ).
+    ENDIF.
+
     remove_identical( CHANGING cs_files = rs_files ).
     remove_ignored( EXPORTING ii_repo  = ii_repo_online
                     CHANGING  cs_files = rs_files ).
