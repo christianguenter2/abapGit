@@ -29,6 +29,12 @@ CLASS zcl_abapgit_oo_base DEFINITION
         !it_langu_filter    TYPE zif_abapgit_environment=>ty_system_language_filter OPTIONAL
       RETURNING
         VALUE(rt_languages) TYPE zif_abapgit_definitions=>ty_sap_langu_tab.
+    " True if the class was preloaded and its CS include contains the current active source
+    CLASS-METHODS is_cs_preloaded
+      IMPORTING
+        !iv_clsname         TYPE seoclsname
+      RETURNING
+        VALUE(rv_preloaded) TYPE abap_bool.
 
   PROTECTED SECTION.
     CLASS-METHODS:
@@ -59,6 +65,12 @@ CLASS zcl_abapgit_oo_base DEFINITION
         attkeyfld TYPE seokeyfld,
         exposure  TYPE seoexpose,
       END OF ty_preloaded_attr,
+      BEGIN OF ty_include,
+        progname TYPE progname,
+        udat     TYPE d,
+        utime    TYPE t,
+      END OF ty_include,
+      ty_includes TYPE SORTED TABLE OF ty_include WITH UNIQUE KEY progname,
 
       " Keep the requested keys even when a query returns no rows.
       BEGIN OF ty_batch,
@@ -68,6 +80,7 @@ CLASS zcl_abapgit_oo_base DEFINITION
         d010tinf   TYPE SORTED TABLE OF ty_d010tinf WITH UNIQUE KEY prog language,
         dokhl      TYPE SORTED TABLE OF ty_dokhl WITH UNIQUE KEY id object langu,
         attributes TYPE SORTED TABLE OF ty_preloaded_attr WITH NON-UNIQUE KEY clsname cmpname,
+        current_cs TYPE HASHED TABLE OF seoclsname WITH UNIQUE KEY table_line,
       END OF ty_batch.
 
     CONSTANTS c_docu_state_active TYPE dokstate VALUE 'A'. " See include SDOC_CONSTANTS
@@ -75,6 +88,15 @@ CLASS zcl_abapgit_oo_base DEFINITION
     CLASS-DATA gs_batch TYPE ty_batch.
 
     DATA mv_skip_test_classes TYPE abap_bool .
+
+    CLASS-METHODS preload_current_cs.
+    CLASS-METHODS is_cs_current
+      IMPORTING
+        !iv_cs_name       TYPE progname
+        !iv_methods       TYPE i
+        !it_includes      TYPE ty_includes
+      RETURNING
+        VALUE(rv_current) TYPE abap_bool.
 
 ENDCLASS.
 
@@ -178,7 +200,118 @@ CLASS ZCL_ABAPGIT_OO_BASE IMPLEMENTATION.
         WHERE clsname = gs_batch-classes-table_line
           AND ( attbusobj <> space OR attkeyfld <> space )
           AND version = '1'. "#EC CI_SUBRC
+
+      preload_current_cs( ).
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD preload_current_cs.
+
+    TYPES: BEGIN OF ty_count,
+             clsname TYPE seoclsname,
+             methods TYPE i,
+           END OF ty_count.
+
+    DATA: lt_classes   TYPE RANGE OF seoclsname,
+          ls_class     LIKE LINE OF lt_classes,
+          lt_programs  TYPE RANGE OF progname,
+          ls_program   LIKE LINE OF lt_programs,
+          lt_includes  TYPE ty_includes,
+          lt_cache     TYPE HASHED TABLE OF ty_count WITH UNIQUE KEY clsname,
+          ls_cache     LIKE LINE OF lt_cache,
+          lt_methods   TYPE HASHED TABLE OF ty_count WITH UNIQUE KEY clsname,
+          ls_methods   LIKE LINE OF lt_methods,
+          lv_cs_name   TYPE progname,
+          lv_cache_tab TYPE tabname VALUE 'SEO_CS_CACHE'.
+
+    ls_class-sign     = 'I'.
+    ls_class-option   = 'EQ'.
+    ls_program-sign   = 'I'.
+    ls_program-option = 'CP'.
+    LOOP AT gs_batch-classes INTO ls_class-low.
+      APPEND ls_class TO lt_classes.
+      lv_cs_name = cl_oo_classname_service=>get_cs_name( ls_class-low ).
+      CONCATENATE lv_cs_name(31) '*' INTO ls_program-low.
+      APPEND ls_program TO lt_programs.
+    ENDLOOP.
+
+    " The table does not exist in older releases, there the source is read as before
+    TRY.
+        SELECT clsname no_of_method_impls FROM (lv_cache_tab) INTO TABLE lt_cache
+          WHERE clsname IN lt_classes. "#EC CI_SUBRC
+      CATCH cx_sy_dynamic_osql_error cx_sy_open_sql_db.
+        RETURN.
+    ENDTRY.
+    IF lt_cache IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    SELECT progname udat utime FROM reposrc INTO TABLE lt_includes
+      WHERE progname IN lt_programs AND r3state = 'A'. "#EC CI_SUBRC
+
+    SELECT classname COUNT( * ) FROM tmdir BYPASSING BUFFER INTO TABLE lt_methods
+      WHERE classname IN lt_classes AND methodindx <> 0
+      GROUP BY classname. "#EC CI_SUBRC
+
+    LOOP AT lt_cache INTO ls_cache.
+      CLEAR ls_methods.
+      READ TABLE lt_methods INTO ls_methods WITH TABLE KEY clsname = ls_cache-clsname.
+      IF ls_methods-methods = ls_cache-methods AND is_cs_current(
+          iv_cs_name  = cl_oo_classname_service=>get_cs_name( ls_cache-clsname )
+          iv_methods  = ls_cache-methods
+          it_includes = lt_includes ) = abap_true.
+        INSERT ls_cache-clsname INTO TABLE gs_batch-current_cs.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD is_cs_current.
+
+    " Same rule as CL_OO_CLIF_SOURCE_HELPER: no section or method include is newer than the CS include
+
+    DATA: lv_methods  TYPE i,
+          lv_sections TYPE i,
+          lv_suffix   TYPE c LENGTH 10.
+
+    FIELD-SYMBOLS: <ls_cs>      LIKE LINE OF it_includes,
+                   <ls_include> LIKE LINE OF it_includes.
+
+    READ TABLE it_includes ASSIGNING <ls_cs> WITH TABLE KEY progname = iv_cs_name.
+    IF sy-subrc <> 0 OR <ls_cs>-udat IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    LOOP AT it_includes ASSIGNING <ls_include> WHERE progname >= iv_cs_name(30).
+      IF <ls_include>-progname(30) <> iv_cs_name(30).
+        EXIT.
+      ENDIF.
+      lv_suffix = <ls_include>-progname+30.
+      IF lv_suffix(2) = 'CM'.
+        lv_methods = lv_methods + 1.
+      ELSEIF lv_suffix = 'CU' OR lv_suffix = 'CO' OR lv_suffix = 'CI'.
+        lv_sections = lv_sections + 1.
+      ELSE.
+        CONTINUE.
+      ENDIF.
+      IF <ls_include>-udat IS INITIAL OR <ls_include>-udat > <ls_cs>-udat
+          OR ( <ls_include>-udat = <ls_cs>-udat AND <ls_include>-utime > <ls_cs>-utime ).
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    rv_current = boolc( lv_sections = 3 AND lv_methods = iv_methods ).
+
+  ENDMETHOD.
+
+
+  METHOD is_cs_preloaded.
+
+    READ TABLE gs_batch-current_cs TRANSPORTING NO FIELDS WITH TABLE KEY table_line = iv_clsname.
+    rv_preloaded = boolc( sy-subrc = 0 ).
 
   ENDMETHOD.
 
