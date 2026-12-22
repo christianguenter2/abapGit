@@ -1099,6 +1099,7 @@ CLASS ltd_batch_serializer DEFINITION INHERITING FROM zcl_abapgit_serialize FINA
     METHODS determine_batch_size REDEFINITION.
     METHODS filter_unsupported_objects REDEFINITION.
     METHODS filter_ignored_objects REDEFINITION.
+    METHODS preload_active REDEFINITION.
     METHODS run_batch REDEFINITION.
     METHODS wait_for_callback REDEFINITION.
 
@@ -1130,6 +1131,18 @@ CLASS ltd_batch_serializer IMPLEMENTATION.
 
   METHOD filter_ignored_objects.
     RETURN.
+  ENDMETHOD.
+
+  METHOD preload_active.
+    " Remember every second program
+    FIELD-SYMBOLS <ls_tadir> LIKE LINE OF it_tadir.
+    LOOP AT it_tadir ASSIGNING <ls_tadir>.
+      IF sy-tabix MOD 2 = 1.
+        zcl_abapgit_objects_activation=>set_active(
+          iv_obj_type = <ls_tadir>-object
+          iv_obj_name = <ls_tadir>-obj_name ).
+      ENDIF.
+    ENDLOOP.
   ENDMETHOD.
 
   METHOD run_batch.
@@ -1269,7 +1282,9 @@ CLASS ltcl_serialize_batch_tasks IMPLEMENTATION.
   METHOD two_objects_one_task.
 
     DATA: lt_files   TYPE zif_abapgit_definitions=>ty_files_item_tt,
-          lt_objects TYPE zcl_abapgit_serialize=>ty_parallel_objects.
+          lt_objects TYPE zcl_abapgit_serialize=>ty_parallel_objects,
+          ls_object  LIKE LINE OF lt_objects,
+          lv_active  TYPE abap_bool.
 
     lt_files = mo_cut->serialize(
       it_tadir = given_programs( 2 )
@@ -1282,6 +1297,21 @@ CLASS ltcl_serialize_batch_tasks IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = lines( lt_objects )
       exp = 2 ).
+    " The tasks get to know which objects are active, and nothing is remembered afterwards
+    READ TABLE lt_objects INTO ls_object INDEX 1.
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_object-is_active
+      exp = abap_true ).
+    lv_active = zcl_abapgit_objects_activation=>is_preloaded_active(
+      iv_obj_type = ls_object-tadir-object
+      iv_obj_name = ls_object-tadir-obj_name ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lv_active
+      exp = abap_false ).
+    READ TABLE lt_objects INTO ls_object INDEX 2.
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_object-is_active
+      exp = abap_false ).
     cl_abap_unit_assert=>assert_equals(
       act = lines( lt_files )
       exp = 2 ).

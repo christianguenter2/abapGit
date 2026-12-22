@@ -10,6 +10,7 @@ CLASS zcl_abapgit_serialize DEFINITION
       BEGIN OF ty_parallel_object,
         tadir              TYPE zif_abapgit_definitions=>ty_tadir,
         main_language_only TYPE abap_bool,
+        is_active          TYPE abap_bool,
       END OF ty_parallel_object,
       ty_parallel_objects TYPE STANDARD TABLE OF ty_parallel_object WITH DEFAULT KEY,
       BEGIN OF ty_parallel_result,
@@ -159,6 +160,9 @@ CLASS zcl_abapgit_serialize DEFINITION
         !iv_max TYPE i
       RAISING
         zcx_abapgit_exception.
+    METHODS preload_active
+      IMPORTING
+        !it_tadir TYPE zif_abapgit_definitions=>ty_tadir_tt.
     METHODS run_sequential
       IMPORTING
         !is_tadir TYPE zif_abapgit_definitions=>ty_tadir
@@ -372,12 +376,30 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
 
   METHOD clear_batch.
 
+    zcl_abapgit_objects_activation=>clear_active( ).
     zcl_abapgit_oo_base=>clear_preload( ).
 
   ENDMETHOD.
 
 
+  METHOD preload_active.
+
+    zcl_abapgit_objects_activation=>preload_active( it_tadir ).
+
+  ENDMETHOD.
+
+
   METHOD preload_batch.
+
+    FIELD-SYMBOLS <ls_object> LIKE LINE OF it_objects.
+
+    zcl_abapgit_objects_activation=>clear_active( ).
+
+    LOOP AT it_objects ASSIGNING <ls_object> WHERE is_active = abap_true.
+      zcl_abapgit_objects_activation=>set_active(
+        iv_obj_type = <ls_object>-tadir-object
+        iv_obj_name = <ls_object>-tadir-obj_name ).
+    ENDLOOP.
 
     zcl_abapgit_oo_base=>preload( it_objects ).
 
@@ -1006,38 +1028,46 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
       iv_text  = 'Serialize:'
       iv_count = lv_count )->start( ).
 
-    LOOP AT lt_tadir ASSIGNING <ls_tadir>.
-      lv_index = sy-tabix.
-      IF lv_max = 1 OR is_no_parallel( <ls_tadir>-object ) = abap_true.
-        li_progress->show(
-          iv_current = lv_index
-          iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } thread| ).
-        run_sequential( <ls_tadir> ).
-      ELSE.
-        APPEND to_parallel_object( <ls_tadir> ) TO lt_batch.
-        IF lines( lt_batch ) >= lv_batch_size.
-          li_progress->show(
-            iv_current = lv_index
-            iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } threads| ).
+    TRY.
+        preload_active( lt_tadir ).
+
+        LOOP AT lt_tadir ASSIGNING <ls_tadir>.
+          lv_index = sy-tabix.
+          IF lv_max = 1 OR is_no_parallel( <ls_tadir>-object ) = abap_true.
+            li_progress->show(
+              iv_current = lv_index
+              iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } thread| ).
+            run_sequential( <ls_tadir> ).
+          ELSE.
+            APPEND to_parallel_object( <ls_tadir> ) TO lt_batch.
+            IF lines( lt_batch ) >= lv_batch_size.
+              li_progress->show(
+                iv_current = lv_index
+                iv_text    = |Serialize { <ls_tadir>-obj_name }, { lv_max } threads| ).
+              wait_for_batches( 1 ).
+              run_batch(
+                it_objects = lt_batch
+                iv_task    = |{ lv_index }| ).
+              CLEAR lt_batch.
+              lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
+                                                    iv_processes = lv_max ).
+            ENDIF.
+          ENDIF.
+        ENDLOOP.
+
+        IF lt_batch IS NOT INITIAL.
           wait_for_batches( 1 ).
           run_batch(
             it_objects = lt_batch
-            iv_task    = |{ lv_index }| ).
-          CLEAR lt_batch.
-          lv_batch_size = determine_batch_size( iv_count     = lv_count - lv_index
-                                                iv_processes = lv_max ).
+            iv_task    = |{ lv_count }-last| ).
         ENDIF.
-      ENDIF.
-    ENDLOOP.
 
-    IF lt_batch IS NOT INITIAL.
-      wait_for_batches( 1 ).
-      run_batch(
-        it_objects = lt_batch
-        iv_task    = |{ lv_count }-last| ).
-    ENDIF.
+        finish_batches( lv_max ).
+      CLEANUP.
+        zcl_abapgit_objects_activation=>clear_active( ).
+    ENDTRY.
 
-    finish_batches( lv_max ).
+    zcl_abapgit_objects_activation=>clear_active( ).
 
     li_progress->off( ).
 
@@ -1058,6 +1088,10 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
         is_tadir                   = is_tadir
         it_wo_translation_patterns = mt_wo_translation_patterns ).
     ENDIF.
+
+    rs_object-is_active = zcl_abapgit_objects_activation=>is_preloaded_active(
+      iv_obj_type = is_tadir-object
+      iv_obj_name = is_tadir-obj_name ).
 
   ENDMETHOD.
 ENDCLASS.
