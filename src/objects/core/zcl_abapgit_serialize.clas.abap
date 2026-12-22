@@ -20,6 +20,12 @@ CLASS zcl_abapgit_serialize DEFINITION
       END OF ty_parallel_result,
       ty_parallel_results TYPE STANDARD TABLE OF ty_parallel_result WITH DEFAULT KEY.
 
+    " Reads data of all objects of a batch at once, called by Z_ABAPGIT_SERIALIZE_BATCH before
+    " it serializes them. Add further preloads here instead of changing the function module
+    CLASS-METHODS preload_batch
+      IMPORTING
+        !it_objects TYPE ty_parallel_objects.
+    CLASS-METHODS clear_batch.
     METHODS constructor
       IMPORTING
         !io_dot_abapgit    TYPE REF TO zcl_abapgit_dot_abapgit OPTIONAL
@@ -360,6 +366,20 @@ CLASS zcl_abapgit_serialize IMPLEMENTATION.
       <ls_return>-file-path = iv_path.
       <ls_return>-item = is_file_item-item.
     ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD clear_batch.
+
+    zcl_abapgit_oo_base=>clear_preload( ).
+
+  ENDMETHOD.
+
+
+  METHOD preload_batch.
+
+    zcl_abapgit_oo_base=>preload( it_objects ).
 
   ENDMETHOD.
 
