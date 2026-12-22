@@ -64,6 +64,12 @@ CLASS zcl_abapgit_sotr_handler DEFINITION
       RAISING
         zcx_abapgit_exception.
 
+    CLASS-METHODS preload
+      IMPORTING
+        !it_tadir TYPE zif_abapgit_definitions=>ty_tadir_tt.
+
+    CLASS-METHODS clear_preload.
+
   PROTECTED SECTION.
 
     CLASS-METHODS get_sotr_usage
@@ -81,6 +87,27 @@ CLASS zcl_abapgit_sotr_handler DEFINITION
         VALUE(rs_sotr) TYPE ty_sotr.
 
   PRIVATE SECTION.
+
+    TYPES:
+      BEGIN OF ty_sotr_key,
+        pgmid    TYPE tadir-pgmid,
+        object   TYPE trobjtype,
+        obj_name TYPE trobj_name,
+      END OF ty_sotr_key,
+      ty_sotr_keys_tt TYPE HASHED TABLE OF ty_sotr_key WITH UNIQUE KEY pgmid object obj_name,
+      BEGIN OF ty_preloaded_use,
+        pgmid    TYPE tadir-pgmid,
+        object   TYPE trobjtype,
+        obj_name TYPE trobj_name,
+        data     TYPE sotr_use,
+      END OF ty_preloaded_use,
+      ty_preloaded_use_tt TYPE SORTED TABLE OF ty_preloaded_use WITH NON-UNIQUE KEY pgmid object obj_name.
+
+    CLASS-DATA:
+      gv_preloaded      TYPE abap_bool,
+      gt_preloaded_keys TYPE ty_sotr_keys_tt,
+      gr_preloaded_use  TYPE REF TO data.
+
 ENDCLASS.
 
 
@@ -379,15 +406,109 @@ CLASS zcl_abapgit_sotr_handler IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD clear_preload.
+    CLEAR: gv_preloaded,
+           gt_preloaded_keys,
+           gr_preloaded_use.
+  ENDMETHOD.
+
+
+  METHOD preload.
+
+    DATA: lt_keys      TYPE STANDARD TABLE OF ty_sotr_key WITH DEFAULT KEY,
+          ls_key       TYPE ty_sotr_key,
+          lt_raw       TYPE ty_sotr_use_tt,
+          ls_preloaded TYPE ty_preloaded_use.
+
+    FIELD-SYMBOLS: <ls_tadir> LIKE LINE OF it_tadir,
+                   <ls_raw>   LIKE LINE OF lt_raw,
+                   <lt_use>   TYPE ty_preloaded_use_tt.
+
+    clear_preload( ).
+
+    LOOP AT it_tadir ASSIGNING <ls_tadir>.
+      CLEAR ls_key.
+      CASE <ls_tadir>-object.
+        WHEN 'CLAS'.
+          ls_key-pgmid    = 'LIMU'.
+          ls_key-object   = 'CPUB'.
+          ls_key-obj_name = <ls_tadir>-obj_name.
+        WHEN 'ENHO' OR 'ENHS' OR 'ENSC' OR 'WDYA' OR 'WEBI'.
+          ls_key-pgmid    = 'R3TR'.
+          ls_key-object   = <ls_tadir>-object.
+          ls_key-obj_name = <ls_tadir>-obj_name.
+        WHEN OTHERS.
+          CONTINUE.
+      ENDCASE.
+      INSERT ls_key INTO TABLE gt_preloaded_keys.
+      IF sy-subrc = 0.
+        APPEND ls_key TO lt_keys.
+      ENDIF.
+    ENDLOOP.
+
+    IF lt_keys IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    SELECT * FROM sotr_use
+      INTO TABLE lt_raw
+      FOR ALL ENTRIES IN lt_keys
+      WHERE pgmid    = lt_keys-pgmid
+        AND object   = lt_keys-object
+        AND obj_name = lt_keys-obj_name.
+
+    IF lt_raw IS NOT INITIAL.
+      CREATE DATA gr_preloaded_use TYPE ty_preloaded_use_tt.
+      ASSIGN gr_preloaded_use->* TO <lt_use>.
+      LOOP AT lt_raw ASSIGNING <ls_raw>.
+        CLEAR ls_preloaded.
+        MOVE-CORRESPONDING <ls_raw> TO ls_preloaded.
+        ls_preloaded-data = <ls_raw>.
+        INSERT ls_preloaded INTO TABLE <lt_use>.
+      ENDLOOP.
+    ENDIF.
+
+    gv_preloaded = abap_true.
+
+  ENDMETHOD.
+
+
   METHOD get_sotr_usage.
 
-    DATA: lv_obj_name TYPE trobj_name.
+    DATA: lv_obj_name TYPE trobj_name,
+          lv_wildcard TYPE abap_bool.
+
+    FIELD-SYMBOLS: <lt_use>       TYPE ty_preloaded_use_tt,
+                   <ls_preloaded> TYPE ty_preloaded_use.
 
     lv_obj_name = iv_obj_name.
 
     " Objects with multiple components
     IF iv_pgmid = 'LIMU' AND ( iv_object CP 'WDY*' OR iv_object = 'WAPP' ).
       lv_obj_name+30 = '%'.
+      lv_wildcard = abap_true.
+    ENDIF.
+
+    IF gv_preloaded = abap_true AND lv_wildcard = abap_false.
+      READ TABLE gt_preloaded_keys TRANSPORTING NO FIELDS
+        WITH TABLE KEY pgmid    = iv_pgmid
+                       object   = iv_object
+                       obj_name = lv_obj_name.
+      IF sy-subrc = 0.
+        IF gr_preloaded_use IS BOUND.
+          ASSIGN gr_preloaded_use->* TO <lt_use>.
+          LOOP AT <lt_use> ASSIGNING <ls_preloaded>
+              WHERE pgmid    = iv_pgmid
+                AND object   = iv_object
+                AND obj_name = lv_obj_name.
+            APPEND <ls_preloaded>-data TO rt_sotr_use.
+          ENDLOOP.
+          IF rt_sotr_use IS NOT INITIAL.
+            SORT rt_sotr_use.
+          ENDIF.
+        ENDIF.
+        RETURN.
+      ENDIF.
     ENDIF.
 
     CALL FUNCTION 'SOTR_USAGE_READ'
