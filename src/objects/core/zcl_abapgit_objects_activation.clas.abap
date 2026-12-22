@@ -161,6 +161,10 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
         ii_log  = ii_log ).
     ENDIF.
 
+    IF iv_ddic = abap_true.
+      zcl_abapgit_objects_generic=>clear_cache( ).
+    ENDIF.
+
     update_where_used( ii_log ).
 
   ENDMETHOD.

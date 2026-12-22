@@ -218,6 +218,7 @@ CLASS zcl_abapgit_object_tobj IMPLEMENTATION.
     ls_tobj-tvdir-devclass = iv_package.
 
     update_extra( ls_tobj ).
+    zcl_abapgit_objects_generic=>clear_cache( ).
 
   ENDMETHOD.
 
