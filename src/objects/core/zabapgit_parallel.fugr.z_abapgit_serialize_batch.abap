@@ -44,6 +44,7 @@ FUNCTION z_abapgit_serialize_batch.
       zcl_abapgit_longtexts=>preload(
         it_tadir              = lt_tadir
         iv_main_language_only = lv_all_mlo ).
+      zcl_abapgit_oo_base=>preload( lt_objects ).
 
       LOOP AT lt_objects ASSIGNING <ls_object>.
         CLEAR ls_result.
@@ -73,9 +74,11 @@ FUNCTION z_abapgit_serialize_batch.
       ENDLOOP.
     CLEANUP.
       zcl_abapgit_longtexts=>clear_preload( ).
+      zcl_abapgit_oo_base=>clear_preload( ).
   ENDTRY.
 
   zcl_abapgit_longtexts=>clear_preload( ).
+  zcl_abapgit_oo_base=>clear_preload( ).
 
   EXPORT data = lt_results TO DATA BUFFER ev_result.
 
