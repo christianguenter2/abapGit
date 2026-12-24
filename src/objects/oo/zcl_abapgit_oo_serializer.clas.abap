@@ -3,6 +3,10 @@ CLASS zcl_abapgit_oo_serializer DEFINITION
   CREATE PUBLIC .
 
   PUBLIC SECTION.
+    "! Check the CS includes of all classes of a batch at once
+    CLASS-METHODS preload
+      IMPORTING
+        !it_objects TYPE zcl_abapgit_serialize=>ty_parallel_objects.
 
     METHODS serialize_abap_clif_source
       IMPORTING
@@ -45,6 +49,35 @@ CLASS zcl_abapgit_oo_serializer DEFINITION
         zcx_abapgit_exception .
   PROTECTED SECTION.
   PRIVATE SECTION.
+    TYPES ty_names TYPE STANDARD TABLE OF seoclsname WITH DEFAULT KEY.
+    TYPES:
+      BEGIN OF ty_include,
+        progname TYPE progname,
+        udat     TYPE d,
+        utime    TYPE t,
+      END OF ty_include,
+      ty_includes TYPE SORTED TABLE OF ty_include WITH UNIQUE KEY progname.
+
+    "! Classes of the current batch, and those of them with a current CS include
+    CLASS-DATA gt_preloaded TYPE ty_names.
+    CLASS-DATA gt_current_cs TYPE ty_names.
+
+    CLASS-METHODS find_current_cs
+      IMPORTING
+        !it_names         TYPE ty_names
+      RETURNING
+        VALUE(rt_current) TYPE ty_names.
+    CLASS-METHODS is_newest
+      IMPORTING
+        !iv_cs           TYPE progname
+        !it_includes     TYPE ty_includes
+      RETURNING
+        VALUE(rv_newest) TYPE abap_bool.
+    METHODS read_current_cs
+      IMPORTING
+        !iv_clsname      TYPE seoclsname
+      RETURNING
+        VALUE(rt_source) TYPE zif_abapgit_definitions=>ty_string_tt.
 
     DATA mv_skip_testclass TYPE abap_bool .
 
@@ -159,6 +192,139 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD find_current_cs.
+
+    " CL_OO_CLIF_SOURCE returns the CS include if it is up to date, but needs a lock and many reads
+    " per class to find out. This is the same rule for many classes at once: no section or method
+    " include is newer than the CS include, and the number of methods has not changed
+
+    TYPES: BEGIN OF ty_count,
+             clsname TYPE seoclsname,
+             methods TYPE i,
+           END OF ty_count.
+
+    DATA: lt_classes  TYPE RANGE OF seoclsname,
+          ls_class    LIKE LINE OF lt_classes,
+          lt_programs TYPE RANGE OF progname,
+          ls_program  LIKE LINE OF lt_programs,
+          lt_stored   TYPE HASHED TABLE OF ty_count WITH UNIQUE KEY clsname,
+          ls_stored   LIKE LINE OF lt_stored,
+          lt_actual   TYPE HASHED TABLE OF ty_count WITH UNIQUE KEY clsname methods,
+          lt_includes TYPE ty_includes,
+          lv_cs       TYPE progname,
+          lv_tabname  TYPE tabname VALUE 'SEO_CS_CACHE'.
+
+    ls_class-sign     = 'I'.
+    ls_class-option   = 'EQ'.
+    ls_program-sign   = 'I'.
+    ls_program-option = 'BT'.
+    LOOP AT it_names INTO ls_class-low.
+      APPEND ls_class TO lt_classes.
+      lv_cs           = cl_oo_classname_service=>get_cs_name( ls_class-low ).
+      ls_program-low  = lv_cs(30) && 'C'.
+      ls_program-high = lv_cs(30) && 'CZ'.
+      APPEND ls_program TO lt_programs.
+    ENDLOOP.
+    IF lt_classes IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    TRY.
+        SELECT clsname no_of_method_impls FROM (lv_tabname) INTO TABLE lt_stored
+          WHERE clsname IN lt_classes.
+      CATCH cx_sy_dynamic_osql_error.
+        RETURN. " table does not exist in older releases
+    ENDTRY.
+    IF lt_stored IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    SELECT classname COUNT( * ) FROM tmdir INTO TABLE lt_actual
+      WHERE classname IN lt_classes AND methodindx <> 0
+      GROUP BY classname. "#EC CI_SUBRC
+
+    " Ranges, because FOR ALL ENTRIES with >= and <= takes seconds on HANA
+    SELECT progname udat utime FROM reposrc INTO TABLE lt_includes
+      WHERE progname IN lt_programs AND r3state = 'A'. "#EC CI_SUBRC
+
+    LOOP AT lt_stored INTO ls_stored.
+      READ TABLE lt_actual FROM ls_stored TRANSPORTING NO FIELDS.
+      IF sy-subrc = 0 AND is_newest( iv_cs       = cl_oo_classname_service=>get_cs_name( ls_stored-clsname )
+                                     it_includes = lt_includes ) = abap_true.
+        APPEND ls_stored-clsname TO rt_current.
+      ENDIF.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD is_newest.
+
+    DATA: ls_cs   LIKE LINE OF it_includes,
+          lv_low  TYPE progname,
+          lv_high TYPE progname.
+
+    FIELD-SYMBOLS <ls_include> LIKE LINE OF it_includes.
+
+    READ TABLE it_includes INTO ls_cs WITH TABLE KEY progname = iv_cs.
+    IF sy-subrc <> 0.
+      RETURN.
+    ENDIF.
+
+    lv_low  = iv_cs(30) && 'C'.
+    lv_high = iv_cs(30) && 'CZ'.
+    LOOP AT it_includes ASSIGNING <ls_include>
+        WHERE progname BETWEEN lv_low AND lv_high
+        AND ( udat > ls_cs-udat OR ( udat = ls_cs-udat AND utime > ls_cs-utime ) ).
+      " Local definitions, implementations, macros and tests (CC*) are not part of the CS include
+      IF <ls_include>-progname+30(2) <> 'CC'.
+        RETURN.
+      ENDIF.
+    ENDLOOP.
+
+    rv_newest = abap_true.
+
+  ENDMETHOD.
+
+
+  METHOD preload.
+
+    FIELD-SYMBOLS <ls_object> LIKE LINE OF it_objects.
+
+    CLEAR gt_preloaded.
+    LOOP AT it_objects ASSIGNING <ls_object> WHERE tadir-object = 'CLAS'.
+      APPEND <ls_object>-tadir-obj_name TO gt_preloaded.
+    ENDLOOP.
+
+    gt_current_cs = find_current_cs( gt_preloaded ).
+
+  ENDMETHOD.
+
+
+  METHOD read_current_cs.
+
+    DATA: lt_names   TYPE ty_names,
+          lt_current TYPE ty_names,
+          lv_cs      TYPE progname.
+
+    " Use a preloaded result only once, so it cannot become outdated
+    DELETE gt_preloaded WHERE table_line = iv_clsname.
+    IF sy-subrc = 0.
+      lt_current = gt_current_cs.
+    ELSE.
+      APPEND iv_clsname TO lt_names.
+      lt_current = find_current_cs( lt_names ).
+    ENDIF.
+
+    READ TABLE lt_current TRANSPORTING NO FIELDS WITH KEY table_line = iv_clsname.
+    IF sy-subrc = 0.
+      lv_cs = cl_oo_classname_service=>get_cs_name( iv_clsname ).
+      READ REPORT lv_cs INTO rt_source STATE 'A'.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD reduce.
 
     DATA: lv_source LIKE LINE OF ct_source,
@@ -220,11 +386,14 @@ CLASS zcl_abapgit_oo_serializer IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    TRY.
-        rt_source = serialize_abap_new( is_class_key ).
-      CATCH cx_sy_dyn_call_error.
-        rt_source = serialize_abap_old( is_class_key ).
-    ENDTRY.
+    rt_source = read_current_cs( is_class_key-clsname ).
+    IF rt_source IS INITIAL.
+      TRY.
+          rt_source = serialize_abap_new( is_class_key ).
+        CATCH cx_sy_dyn_call_error.
+          rt_source = serialize_abap_old( is_class_key ).
+      ENDTRY.
+    ENDIF.
 
     " Call exit again for optional post-processing
     rt_source = zcl_abapgit_exit=>get_instance( )->custom_serialize_abap_clif(
