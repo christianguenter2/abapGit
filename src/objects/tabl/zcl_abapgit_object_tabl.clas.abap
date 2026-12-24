@@ -986,6 +986,7 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
 
       " Pass langu = space so DD_INT_DD03P_ACCUMULATE does not query DD04T/DD02T/DD40T/DD25T
       " for regular fields whose texts are cleared; load DDTEXT only for include/append rows.
+      " Inactive includes can still have an active text, DDIF_TABL_GET returns none for them.
       CALL FUNCTION 'DD_INT_DD03P_ACCUMULATE'
         EXPORTING
           langu      = space
@@ -1015,20 +1016,24 @@ CLASS zcl_abapgit_object_tabl IMPLEMENTATION.
         ENDLOOP.
 
         IF lt_inc_tabs IS NOT INITIAL.
-          SELECT tabname ddtext FROM dd02t INTO TABLE lt_tab_texts
+          SELECT t~tabname t~ddtext INTO TABLE lt_tab_texts
+            FROM dd02t AS t INNER JOIN dd02l AS l
+            ON l~tabname = t~tabname AND l~as4local = t~as4local AND l~as4vers = t~as4vers
             FOR ALL ENTRIES IN lt_inc_tabs
-            WHERE tabname    = lt_inc_tabs-table_line
-              AND ddlanguage = mv_language
-              AND as4local   = 'A'. "#EC CI_SUBRC
+            WHERE t~tabname = lt_inc_tabs-table_line
+              AND t~ddlanguage = mv_language
+              AND t~as4local = 'A'. "#EC CI_SUBRC
           SORT lt_tab_texts BY name.
         ENDIF.
 
         IF lt_inc_views IS NOT INITIAL.
-          SELECT viewname ddtext FROM dd25t INTO TABLE lt_vw_texts
+          SELECT t~viewname t~ddtext INTO TABLE lt_vw_texts
+            FROM dd25t AS t INNER JOIN dd25l AS l
+            ON l~viewname = t~viewname AND l~as4local = t~as4local AND l~as4vers = t~as4vers
             FOR ALL ENTRIES IN lt_inc_views
-            WHERE viewname   = lt_inc_views-table_line
-              AND ddlanguage = mv_language
-              AND as4local   = 'A'. "#EC CI_SUBRC
+            WHERE t~viewname = lt_inc_views-table_line
+              AND t~ddlanguage = mv_language
+              AND t~as4local = 'A'. "#EC CI_SUBRC
           SORT lt_vw_texts BY name.
         ENDIF.
 
