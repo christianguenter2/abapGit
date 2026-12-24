@@ -46,6 +46,22 @@ CLASS zcl_abapgit_objects_activation DEFINITION
         VALUE(rv_active) TYPE abap_bool
       RAISING
         zcx_abapgit_exception.
+    " Finds the objects that certainly have no inactive version with a few selects, so IS_ACTIVE
+    " only has to check the others one by one
+    CLASS-METHODS preload_active
+      IMPORTING
+        !it_tadir TYPE zif_abapgit_definitions=>ty_tadir_tt.
+    CLASS-METHODS set_active
+      IMPORTING
+        !iv_obj_type TYPE tadir-object
+        !iv_obj_name TYPE tadir-obj_name.
+    CLASS-METHODS is_preloaded_active
+      IMPORTING
+        !iv_obj_type     TYPE tadir-object
+        !iv_obj_name     TYPE tadir-obj_name
+      RETURNING
+        VALUE(rv_active) TYPE abap_bool.
+    CLASS-METHODS clear_active.
   PROTECTED SECTION.
   PRIVATE SECTION.
 
@@ -77,6 +93,31 @@ CLASS zcl_abapgit_objects_activation DEFINITION
       gt_objects TYPE TABLE OF dwinactiv .
     CLASS-DATA:
       gt_ddls TYPE ty_ddls .
+
+    TYPES:
+      BEGIN OF ty_object_key,
+        obj_type TYPE tadir-object,
+        obj_name TYPE tadir-obj_name,
+      END OF ty_object_key,
+      ty_object_keys TYPE SORTED TABLE OF ty_object_key WITH UNIQUE KEY obj_type obj_name,
+      ty_names       TYPE STANDARD TABLE OF dwinactiv-obj_name WITH DEFAULT KEY.
+    " For fewer objects the individual checks are as fast
+    CONSTANTS c_min_preload TYPE i VALUE 10.
+    CLASS-DATA gt_active TYPE HASHED TABLE OF ty_object_key WITH UNIQUE KEY obj_type obj_name.
+
+    CLASS-METHODS read_inactive_ddic
+      IMPORTING
+        !iv_obj_type TYPE tadir-object
+        !it_objects  TYPE ty_object_keys
+      EXPORTING
+        !ev_known    TYPE abap_bool
+        !et_names    TYPE ty_names.
+    CLASS-METHODS is_name_prefix
+      IMPORTING
+        !iv_obj_name     TYPE tadir-obj_name
+        !it_names        TYPE ty_names
+      RETURNING
+        VALUE(rv_prefix) TYPE abap_bool.
 
     CLASS-METHODS update_where_used
       IMPORTING
@@ -525,12 +566,196 @@ CLASS zcl_abapgit_objects_activation IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD clear_active.
+    CLEAR gt_active.
+  ENDMETHOD.
+
+
+  METHOD set_active.
+
+    DATA ls_key LIKE LINE OF gt_active.
+
+    ls_key-obj_type = iv_obj_type.
+    ls_key-obj_name = iv_obj_name.
+    INSERT ls_key INTO TABLE gt_active.
+
+  ENDMETHOD.
+
+
+  METHOD is_preloaded_active.
+
+    READ TABLE gt_active TRANSPORTING NO FIELDS
+      WITH TABLE KEY obj_type = iv_obj_type obj_name = iv_obj_name.
+    rv_active = boolc( sy-subrc = 0 ).
+
+  ENDMETHOD.
+
+
+  METHOD is_name_prefix.
+
+    DATA lv_length TYPE i.
+
+    FIELD-SYMBOLS <lv_name> LIKE LINE OF it_names.
+
+    " The first name that is not smaller is the only one that can start with the object name
+    READ TABLE it_names TRANSPORTING NO FIELDS WITH KEY table_line = iv_obj_name BINARY SEARCH.
+    READ TABLE it_names ASSIGNING <lv_name> INDEX sy-tabix.
+    IF sy-subrc = 0.
+      lv_length = strlen( iv_obj_name ).
+      rv_prefix = boolc( strlen( <lv_name> ) >= lv_length AND <lv_name>(lv_length) = iv_obj_name ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD preload_active.
+
+    DATA: lt_objects  TYPE ty_object_keys,
+          lt_of_type  TYPE ty_object_keys,
+          ls_object   LIKE LINE OF lt_objects,
+          lt_types    TYPE SORTED TABLE OF tadir-object WITH UNIQUE KEY table_line,
+          lv_type     LIKE LINE OF lt_types,
+          lt_inactive TYPE ty_names,
+          lt_names    TYPE ty_names,
+          lv_known    TYPE abap_bool.
+
+    FIELD-SYMBOLS <ls_tadir> LIKE LINE OF it_tadir.
+
+    clear_active( ).
+
+    LOOP AT it_tadir ASSIGNING <ls_tadir>.
+      ls_object-obj_type = <ls_tadir>-object.
+      ls_object-obj_name = <ls_tadir>-obj_name.
+      INSERT ls_object INTO TABLE lt_objects.
+      INSERT ls_object-obj_type INTO TABLE lt_types.
+    ENDLOOP.
+    IF lines( lt_objects ) < c_min_preload.
+      RETURN.
+    ENDIF.
+
+    SELECT obj_name FROM dwinactiv INTO TABLE lt_inactive ORDER BY obj_name. "#EC CI_SUBRC
+    SORT lt_inactive BY table_line. " binary, independent of the database collation
+
+    LOOP AT lt_types INTO lv_type.
+      CASE lv_type.
+        WHEN 'FUGR' OR 'ENHO' OR 'WAPA' OR 'WDYN' OR 'WDYC' OR 'WDYV'.
+          " Function modules have names of their own, and RS_INACTIVE_OBJECTS_WARNING checks more
+          " than DWINACTIV for the others
+          CONTINUE.
+      ENDCASE.
+
+      IF is_ddic_type( lv_type ) = abap_true AND c_para NS lv_type AND c_switches NS lv_type.
+        CLEAR lt_of_type.
+        LOOP AT lt_objects INTO ls_object WHERE obj_type = lv_type.
+          INSERT ls_object INTO TABLE lt_of_type.
+        ENDLOOP.
+        read_inactive_ddic(
+          EXPORTING
+            iv_obj_type = lv_type
+            it_objects  = lt_of_type
+          IMPORTING
+            ev_known    = lv_known
+            et_names    = lt_names ).
+        IF lv_known = abap_false.
+          CONTINUE.
+        ENDIF.
+      ELSE.
+        lt_names = lt_inactive.
+      ENDIF.
+
+      " Names of parts, like includes and methods, start with the name of the object. Other objects
+      " may do so, too, then IS_ACTIVE checks this one individually
+      LOOP AT lt_objects INTO ls_object WHERE obj_type = lv_type.
+        IF is_name_prefix( iv_obj_name = ls_object-obj_name
+                           it_names    = lt_names ) = abap_false.
+          INSERT ls_object INTO TABLE gt_active.
+        ENDIF.
+      ENDLOOP.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+
+  METHOD read_inactive_ddic.
+
+    " Same header tables as DDIF_STATE_GET
+
+    TYPES: BEGIN OF ty_name,
+             name TYPE ddobjname,
+           END OF ty_name,
+           BEGIN OF ty_ddls_name,
+             name TYPE c LENGTH 40,
+           END OF ty_ddls_name.
+
+    DATA: lt_keys      TYPE STANDARD TABLE OF ty_name WITH DEFAULT KEY,
+          ls_key       LIKE LINE OF lt_keys,
+          lt_ddls_keys TYPE STANDARD TABLE OF ty_ddls_name WITH DEFAULT KEY,
+          ls_ddls_key  LIKE LINE OF lt_ddls_keys,
+          lv_tabname   TYPE tabname VALUE 'DDDDLSRC'.
+
+    FIELD-SYMBOLS <ls_object> LIKE LINE OF it_objects.
+
+    CLEAR et_names.
+    ev_known = abap_true.
+
+    LOOP AT it_objects ASSIGNING <ls_object>.
+      ls_key-name = <ls_object>-obj_name.
+      APPEND ls_key TO lt_keys.
+      ls_ddls_key-name = <ls_object>-obj_name.
+      APPEND ls_ddls_key TO lt_ddls_keys.
+    ENDLOOP.
+    IF lt_keys IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    CASE iv_obj_type.
+      WHEN 'DOMA'.
+        SELECT domname FROM dd01l INTO TABLE et_names FOR ALL ENTRIES IN lt_keys
+          WHERE domname = lt_keys-name AND as4local <> 'A'. "#EC CI_SUBRC
+      WHEN 'DTEL'.
+        SELECT rollname FROM dd04l INTO TABLE et_names FOR ALL ENTRIES IN lt_keys
+          WHERE rollname = lt_keys-name AND as4local <> 'A'. "#EC CI_SUBRC
+      WHEN 'TABL'.
+        SELECT tabname FROM dd02l INTO TABLE et_names FOR ALL ENTRIES IN lt_keys
+          WHERE tabname = lt_keys-name AND as4local <> 'A'. "#EC CI_SUBRC
+      WHEN 'TTYP'.
+        SELECT typename FROM dd40l INTO TABLE et_names FOR ALL ENTRIES IN lt_keys
+          WHERE typename = lt_keys-name AND as4local <> 'A'. "#EC CI_SUBRC
+      WHEN 'VIEW' OR 'ENQU'.
+        SELECT viewname FROM dd25l INTO TABLE et_names FOR ALL ENTRIES IN lt_keys
+          WHERE viewname = lt_keys-name AND as4local <> 'A'. "#EC CI_SUBRC
+      WHEN 'SHLP'.
+        SELECT shlpname FROM dd30l INTO TABLE et_names FOR ALL ENTRIES IN lt_keys
+          WHERE shlpname = lt_keys-name AND as4local <> 'A'. "#EC CI_SUBRC
+      WHEN 'DDLS'.
+        " Table does not exist in older releases
+        TRY.
+            SELECT ddlname FROM (lv_tabname) INTO TABLE et_names FOR ALL ENTRIES IN lt_ddls_keys
+              WHERE ddlname = lt_ddls_keys-name AND as4local <> 'A'. "#EC CI_SUBRC
+          CATCH cx_sy_dynamic_osql_error.
+            ev_known = abap_false.
+        ENDTRY.
+      WHEN OTHERS.
+        ev_known = abap_false.
+    ENDCASE.
+
+    SORT et_names BY table_line.
+
+  ENDMETHOD.
+
+
   METHOD is_active.
 
     " Checks if object is active or not
     "
     " Note: If object does not exist, this method returns true
     " is_not_inactive might be a better name but we avoid the double negative
+
+    IF is_preloaded_active( iv_obj_type = is_item-obj_type
+                            iv_obj_name = is_item-obj_name ) = abap_true.
+      rv_active = abap_true.
+      RETURN.
+    ENDIF.
 
     IF is_ddic_type( is_item-obj_type ) = abap_true
       AND c_para     NS is_item-obj_type
