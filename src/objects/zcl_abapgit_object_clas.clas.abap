@@ -619,10 +619,13 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
 
     lv_object = iv_clsname.
 
-    lt_lines = mi_object_oriented_object_fct->read_documentation(
-      iv_id          = c_longtext_id-class
-      iv_object_name = lv_object
-      iv_language    = mv_language ).
+    READ TABLE it_langu_additional TRANSPORTING NO FIELDS WITH KEY table_line = mv_language.
+    IF sy-subrc = 0.
+      lt_lines = mi_object_oriented_object_fct->read_documentation(
+        iv_id          = c_longtext_id-class
+        iv_object_name = lv_object
+        iv_language    = mv_language ).
+    ENDIF.
 
     ii_xml->add( iv_name = 'LINES'
                  ig_data = lt_lines ).
@@ -631,7 +634,7 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    LOOP AT it_langu_additional INTO lv_langu.
+    LOOP AT it_langu_additional INTO lv_langu WHERE table_line <> mv_language.
 
       lt_lines = mi_object_oriented_object_fct->read_documentation(
         iv_id          = c_longtext_id-class
@@ -821,8 +824,7 @@ CLASS zcl_abapgit_object_clas IMPLEMENTATION.
       FROM dokhl
       WHERE id     = 'CL'
         AND object = ls_clskey-clsname
-        AND langu IN lt_language_filter
-        AND langu <> mv_language
+        AND ( langu IN lt_language_filter OR langu = mv_language )
       ORDER BY langu.
 
     serialize_docu( ii_xml              = ii_xml
