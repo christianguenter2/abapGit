@@ -125,6 +125,9 @@ CLASS zcl_abapgit_object_stcs IMPLEMENTATION.
         zcx_abapgit_exception=>raise_with_text( lx_error ).
     ENDTRY.
     unlock( ).
+
+    delete_tadir_if_local( iv_package ).
+
   ENDMETHOD.
 
 

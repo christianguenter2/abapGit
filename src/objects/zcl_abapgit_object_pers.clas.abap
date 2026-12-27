@@ -104,6 +104,8 @@ CLASS zcl_abapgit_object_pers IMPLEMENTATION.
       zcx_abapgit_exception=>raise_t100( ).
     ENDIF.
 
+    delete_tadir_if_local( iv_package ).
+
   ENDMETHOD.
 
 

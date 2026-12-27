@@ -98,6 +98,8 @@ CLASS zcl_abapgit_object_ddlx IMPLEMENTATION.
 
     corr_insert( iv_package ).
 
+    delete_tadir_if_local( iv_package ).
+
   ENDMETHOD.
 
 

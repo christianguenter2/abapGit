@@ -204,6 +204,8 @@ CLASS zcl_abapgit_object_sqsc IMPLEMENTATION.
         zcx_abapgit_exception=>raise_with_text( lx_error ).
     ENDTRY.
 
+    delete_tadir_if_local( iv_package ).
+
   ENDMETHOD.
 
 

@@ -156,9 +156,9 @@ CLASS zcl_abapgit_object_ucsa IMPLEMENTATION.
         zcx_abapgit_exception=>raise( lv_text ).
     ENDTRY.
 
-    tadir_delete( ).
-
     corr_insert( iv_package ).
+
+    delete_tadir_if_local( iv_package ).
 
   ENDMETHOD.
 

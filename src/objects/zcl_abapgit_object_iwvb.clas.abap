@@ -87,6 +87,8 @@ CLASS zcl_abapgit_object_iwvb IMPLEMENTATION.
     get_generic( )->delete( iv_package   = iv_package
                             iv_transport = iv_transport ).
 
+    delete_tadir_if_local( iv_package ).
+
   ENDMETHOD.
 
 
