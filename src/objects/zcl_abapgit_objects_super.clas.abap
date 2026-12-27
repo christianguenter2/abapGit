@@ -42,6 +42,11 @@ CLASS zcl_abapgit_objects_super DEFINITION
     METHODS tadir_delete
       RAISING
         zcx_abapgit_exception .
+    METHODS delete_tadir_if_local
+      IMPORTING
+        !iv_package TYPE devclass
+      RAISING
+        zcx_abapgit_exception .
     METHODS exists_a_lock_entry_for
       IMPORTING
         !iv_lock_object               TYPE string
@@ -268,6 +273,17 @@ CLASS zcl_abapgit_objects_super IMPLEMENTATION.
     zcl_abapgit_factory=>get_longtexts( )->delete(
       iv_longtext_id = iv_longtext_id
       iv_object_name = ms_item-obj_name ).
+
+  ENDMETHOD.
+
+
+  METHOD delete_tadir_if_local.
+
+*   In transportable packages, TRINT_TADIR_DELETE refuses objects locked in or recorded
+*   for a request. The TADIR entry is removed when the deletion is released.
+    IF zcl_abapgit_factory=>get_cts_api( )->is_chrec_possible_for_package( iv_package ) = abap_false.
+      tadir_delete( ).
+    ENDIF.
 
   ENDMETHOD.
 

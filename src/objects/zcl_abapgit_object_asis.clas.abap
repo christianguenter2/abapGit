@@ -52,11 +52,8 @@ CLASS zcl_abapgit_object_asis IMPLEMENTATION.
     get_generic( )->delete( iv_package   = iv_package
                             iv_transport = iv_transport ).
 
-*   The generic delete leaves TADIR in local packages. In transportable packages
-*   the TADIR entry is removed when the deletion is released.
-    IF zcl_abapgit_factory=>get_cts_api( )->is_chrec_possible_for_package( iv_package ) = abap_false.
-      tadir_delete( ).
-    ENDIF.
+*   The generic delete leaves TADIR in local packages
+    delete_tadir_if_local( iv_package ).
 
   ENDMETHOD.
 

@@ -51,12 +51,6 @@ CLASS zcl_abapgit_object_pdxx_super DEFINITION
       RAISING
         zcx_abapgit_exception.
 
-    METHODS delete_tadir_if_local
-      IMPORTING
-        iv_package TYPE devclass
-      RAISING
-        zcx_abapgit_exception.
-
     METHODS refresh_buffers.
 
   PRIVATE SECTION.
@@ -129,17 +123,6 @@ CLASS zcl_abapgit_object_pdxx_super IMPLEMENTATION.
 
     lo_generic ?= get_generic( ).
     lo_generic->delete_tables( ).
-
-  ENDMETHOD.
-
-
-  METHOD delete_tadir_if_local.
-
-*   In transportable packages, TRINT_TADIR_DELETE refuses objects locked in or recorded
-*   for a request. The TADIR entry is removed when the deletion is released.
-    IF zcl_abapgit_factory=>get_cts_api( )->is_chrec_possible_for_package( iv_package ) = abap_false.
-      tadir_delete( ).
-    ENDIF.
 
   ENDMETHOD.
 
