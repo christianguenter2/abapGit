@@ -14,11 +14,10 @@ CLASS ltd_checksums IMPLEMENTATION.
   ENDMETHOD.
 ENDCLASS.
 
-CLASS ltd_repo_online DEFINITION FINAL FOR TESTING.
+CLASS ltd_repo DEFINITION FINAL FOR TESTING.
 
   PUBLIC SECTION.
     INTERFACES zif_abapgit_repo.
-    INTERFACES zif_abapgit_repo_online.
 
     DATA mo_dot TYPE REF TO zcl_abapgit_dot_abapgit.
     DATA mo_remote_dot TYPE REF TO zcl_abapgit_dot_abapgit.
@@ -28,7 +27,7 @@ CLASS ltd_repo_online DEFINITION FINAL FOR TESTING.
 
 ENDCLASS.
 
-CLASS ltd_repo_online IMPLEMENTATION.
+CLASS ltd_repo IMPLEMENTATION.
 
   METHOD zif_abapgit_repo~get_package.
     rv_package = '$ABAPGIT_TEST'.
@@ -57,32 +56,6 @@ CLASS ltd_repo_online IMPLEMENTATION.
         APPEND ls_file TO rt_files.
       ENDIF.
     ENDLOOP.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~push.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~get_url.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~get_selected_branch.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~set_url.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~select_branch.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~get_selected_commit.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~get_current_remote.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~select_commit.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~switch_origin.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~get_switched_origin.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~create_branch.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~check_for_valid_branch.
-  ENDMETHOD.
-  METHOD zif_abapgit_repo_online~get_remote_settings.
   ENDMETHOD.
   METHOD zif_abapgit_repo~get_key.
   ENDMETHOD.
@@ -141,17 +114,19 @@ CLASS ltcl_stage_logic DEFINITION FINAL FOR TESTING
   PRIVATE SECTION.
     CONSTANTS c_file TYPE string VALUE 'readme.txt'.
 
-    DATA mo_repo TYPE REF TO ltd_repo_online.
+    DATA mo_repo TYPE REF TO ltd_repo.
     DATA mo_cut TYPE REF TO zcl_abapgit_stage_logic.
 
     METHODS setup.
     METHODS add_local
       IMPORTING
         iv_filename TYPE string
+        iv_path     TYPE string DEFAULT '/src/'
         iv_sha1     TYPE string DEFAULT 'local'.
     METHODS add_remote
       IMPORTING
         iv_filename TYPE string
+        iv_path     TYPE string DEFAULT '/src/'
         iv_sha1     TYPE string DEFAULT 'remote'.
     METHODS get_stage
       RETURNING
@@ -176,7 +151,7 @@ CLASS ltcl_stage_logic IMPLEMENTATION.
 
   METHOD add_local.
     DATA ls_file LIKE LINE OF mo_repo->mt_local.
-    ls_file-file-path = '/src/'.
+    ls_file-file-path = iv_path.
     ls_file-file-filename = iv_filename.
     ls_file-file-sha1 = iv_sha1.
     APPEND ls_file TO mo_repo->mt_local.
@@ -184,7 +159,7 @@ CLASS ltcl_stage_logic IMPLEMENTATION.
 
   METHOD add_remote.
     DATA ls_file LIKE LINE OF mo_repo->mt_remote.
-    ls_file-path = '/src/'.
+    ls_file-path = iv_path.
     ls_file-filename = iv_filename.
     ls_file-sha1 = iv_sha1.
     APPEND ls_file TO mo_repo->mt_remote.
@@ -207,6 +182,8 @@ CLASS ltcl_stage_logic IMPLEMENTATION.
                                         exp = 1 ).
     cl_abap_unit_assert=>assert_equals( act = lines( ls_files-status )
                                         exp = 1 ).
+    cl_abap_unit_assert=>assert_equals( act = mo_repo->mv_remote_reads
+                                        exp = 1 ).
   ENDMETHOD.
 
   METHOD new_dot_ignores.
@@ -219,6 +196,8 @@ CLASS ltcl_stage_logic IMPLEMENTATION.
 
     cl_abap_unit_assert=>assert_initial( ls_files-remote ).
     cl_abap_unit_assert=>assert_initial( ls_files-status ).
+    cl_abap_unit_assert=>assert_equals( act = mo_repo->mv_remote_reads
+                                        exp = 1 ).
   ENDMETHOD.
 
   METHOD remote_is_read_once.
@@ -239,28 +218,40 @@ CLASS ltcl_stage_logic IMPLEMENTATION.
                iv_sha1     = 'same' ).
     add_local( 'changed.txt' ).
     add_local( 'new.txt' ).
+    add_local( iv_filename = 'moved.txt'
+               iv_path     = '/src/sub/'
+               iv_sha1     = 'same' ).
     add_remote( iv_filename = 'same.txt'
                 iv_sha1     = 'same' ).
     add_remote( 'changed.txt' ).
     add_remote( 'deleted.txt' ).
+    add_remote( iv_filename = 'moved.txt'
+                iv_path     = '/src/'
+                iv_sha1     = 'same' ).
     ls_files-local = mo_repo->mt_local.
     ls_files-remote = mo_repo->mt_remote.
 
-    mo_cut->remove_identical( CHANGING cs_files = ls_files ).
+    zcl_abapgit_stage_logic=>remove_identical( CHANGING cs_files = ls_files ).
 
     cl_abap_unit_assert=>assert_equals( act = lines( ls_files-local )
-                                        exp = 2 ).
+                                        exp = 3 ).
     READ TABLE ls_files-local INTO ls_local INDEX 1.
     cl_abap_unit_assert=>assert_equals( act = ls_local-file-filename
                                         exp = 'changed.txt' ).
     READ TABLE ls_files-local INTO ls_local INDEX 2.
     cl_abap_unit_assert=>assert_equals( act = ls_local-file-filename
                                         exp = 'new.txt' ).
+    READ TABLE ls_files-local INTO ls_local INDEX 3.
+    cl_abap_unit_assert=>assert_equals( act = ls_local-file-filename
+                                        exp = 'moved.txt' ).
     cl_abap_unit_assert=>assert_equals( act = lines( ls_files-remote )
-                                        exp = 1 ).
+                                        exp = 2 ).
     READ TABLE ls_files-remote INTO ls_remote INDEX 1.
     cl_abap_unit_assert=>assert_equals( act = ls_remote-filename
                                         exp = 'deleted.txt' ).
+    READ TABLE ls_files-remote INTO ls_remote INDEX 2.
+    cl_abap_unit_assert=>assert_equals( act = ls_remote-filename
+                                        exp = 'moved.txt' ).
   ENDMETHOD.
 
 ENDCLASS.

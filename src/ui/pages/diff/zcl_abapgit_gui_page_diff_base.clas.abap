@@ -660,6 +660,7 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
     DATA ls_item   TYPE zif_abapgit_definitions=>ty_item.
     DATA lo_filter TYPE REF TO lcl_filter.
+    DATA ls_result TYPE zcl_abapgit_repo_status=>ty_status_files.
 
     " For single file or object, use a filter instead of processing complete repo
     IF is_file IS NOT INITIAL.
@@ -677,21 +678,15 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
     IF ls_item IS NOT INITIAL.
       CREATE OBJECT lo_filter EXPORTING is_item = ls_item.
-
-      et_local  = mi_repo->get_files_local_filtered( lo_filter ).
-      et_remote = mi_repo->get_files_remote(
-        iv_ignore_files = abap_true
-        ii_obj_filter   = lo_filter ).
-
-      et_status = zcl_abapgit_repo_status=>calculate(
-        ii_repo       = mi_repo
-        ii_obj_filter = lo_filter ).
-    ELSE.
-      et_remote = mi_repo->get_files_remote( ).
-      et_local  = mi_repo->get_files_local( ).
-
-      et_status = zcl_abapgit_repo_status=>calculate( mi_repo ).
     ENDIF.
+
+    ls_result = zcl_abapgit_repo_status=>calculate_with_files(
+      ii_repo       = mi_repo
+      ii_obj_filter = lo_filter ).
+
+    et_local  = ls_result-local.
+    et_remote = ls_result-remote.
+    et_status = ls_result-status.
 
   ENDMETHOD.
 

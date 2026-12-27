@@ -146,28 +146,15 @@ CLASS zcl_abapgit_stage_logic IMPLEMENTATION.
 
   METHOD zif_abapgit_stage_logic~get.
 
-    " Getting REMOTE before LOCAL is critical to ensure that DATA config is loaded first
-    rs_files-remote = ii_repo_online->get_files_remote(
-      ii_obj_filter   = ii_obj_filter
-      iv_ignore_files = abap_true ).
+    DATA ls_result TYPE zcl_abapgit_repo_status=>ty_status_files.
 
-    IF ii_obj_filter IS INITIAL.
-      rs_files-local = ii_repo_online->get_files_local( ).
-    ELSE.
-      rs_files-local = ii_repo_online->get_files_local_filtered( ii_obj_filter ).
-    ENDIF.
-
-    rs_files-status = zcl_abapgit_repo_status=>calculate(
+    ls_result = zcl_abapgit_repo_status=>calculate_with_files(
       ii_repo       = ii_repo_online
-      ii_obj_filter = ii_obj_filter
-      it_local      = rs_files-local
-      it_remote     = rs_files-remote ).
+      ii_obj_filter = ii_obj_filter ).
 
-    IF zcl_abapgit_repo_status=>is_dot_abapgit_outdated( it_local      = rs_files-local
-                                                         ii_obj_filter = ii_obj_filter ) = abap_true.
-      " CALCULATE has just updated .abapgit.xml, so other remote files may be ignored now
-      rs_files-remote = ii_repo_online->get_files_remote( iv_ignore_files = abap_true ).
-    ENDIF.
+    rs_files-local  = ls_result-local.
+    rs_files-remote = ls_result-remote.
+    rs_files-status = ls_result-status.
 
     remove_identical( CHANGING cs_files = rs_files ).
     remove_ignored( EXPORTING ii_repo  = ii_repo_online
