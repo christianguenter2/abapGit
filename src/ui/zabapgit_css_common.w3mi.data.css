@@ -879,7 +879,7 @@ div.info-panel div.info-list td { padding-right: 1em }
 /* ERROR MESSAGE PANEL */
 
 div.message-panel {
-  z-index: 99;
+  z-index: 1020; /* also in front of a popup */
   box-shadow: 2px 2px 4px 0px hsla(0, 0%, 0%, .1);
   padding: 0.5em 1em;
   position: fixed;
@@ -1666,6 +1666,12 @@ table.unit_tests {
 
 .modal-guts .dialog {
     box-shadow: 2px 2px 4px 1px rgba(0,0,0,0.3);
+}
+
+/* Commit form over the diff, it lists all files */
+.commit-popup {
+    max-height: calc(100vh - 12px);
+    overflow: auto;
 }
 
 .modal-overlay {

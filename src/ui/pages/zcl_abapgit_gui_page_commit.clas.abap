@@ -14,11 +14,20 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
       IMPORTING
         !ii_repo_online TYPE REF TO zif_abapgit_repo_online
         !io_stage       TYPE REF TO zcl_abapgit_stage
-        !io_patch       TYPE REF TO zcl_abapgit_gui_page_patch OPTIONAL
-        !is_commit      TYPE zif_abapgit_services_git=>ty_commit_fields OPTIONAL
         !iv_sci_result  TYPE zif_abapgit_definitions=>ty_sci_result DEFAULT zif_abapgit_definitions=>c_sci_result-no_run
       RETURNING
         VALUE(ri_page)  TYPE REF TO zif_abapgit_gui_renderable
+      RAISING
+        zcx_abapgit_exception.
+    "! The form alone, to be shown in a popup over the patch page
+    CLASS-METHODS create_embedded
+      IMPORTING
+        !ii_repo_online TYPE REF TO zif_abapgit_repo_online
+        !io_stage       TYPE REF TO zcl_abapgit_stage
+        !io_patch       TYPE REF TO zcl_abapgit_gui_page_patch
+        !is_commit      TYPE zif_abapgit_services_git=>ty_commit_fields OPTIONAL
+      RETURNING
+        VALUE(ro_form)  TYPE REF TO zcl_abapgit_gui_page_commit
       RAISING
         zcx_abapgit_exception.
     METHODS constructor
@@ -27,9 +36,13 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
         !io_stage       TYPE REF TO zcl_abapgit_stage
         !io_patch       TYPE REF TO zcl_abapgit_gui_page_patch OPTIONAL
         !is_commit      TYPE zif_abapgit_services_git=>ty_commit_fields OPTIONAL
-        !iv_sci_result  TYPE zif_abapgit_definitions=>ty_sci_result
+        !iv_sci_result  TYPE zif_abapgit_definitions=>ty_sci_result DEFAULT zif_abapgit_definitions=>c_sci_result-no_run
       RAISING
         zcx_abapgit_exception.
+    "! The embedded form is done, the page must no longer show it
+    METHODS is_closed
+      RETURNING
+        VALUE(rv_yes) TYPE abap_bool.
 
   PROTECTED SECTION.
   PRIVATE SECTION.
@@ -66,7 +79,51 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
     DATA mt_stage TYPE zif_abapgit_definitions=>ty_stage_tt.
     DATA ms_commit TYPE zif_abapgit_services_git=>ty_commit_fields.
     DATA mv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result.
+    DATA mv_closed TYPE abap_bool.
+    " The new branch this form has created. It is selected, a retry commits to it
+    DATA mv_created_branch TYPE string.
+    " The commit the push is based on, initial if it cannot be compared with the remote
+    DATA mv_head TYPE zif_abapgit_git_definitions=>ty_sha1.
+    " After an error it is not known whether the remote has accepted the push
+    DATA mv_push_unclear TYPE abap_bool.
 
+    METHODS commit
+      IMPORTING
+        !iv_continue    TYPE abap_bool
+      RETURNING
+        VALUE(rv_state) TYPE i
+      RAISING
+        zcx_abapgit_exception.
+    METHODS create_new_branch
+      RAISING
+        zcx_abapgit_exception.
+    METHODS note_head
+      RAISING
+        zcx_abapgit_exception.
+    METHODS is_remote_unchanged
+      RETURNING
+        VALUE(rv_yes) TYPE abap_bool
+      RAISING
+        zcx_abapgit_exception.
+    METHODS is_pushed_after_error
+      IMPORTING
+        !ix_error        TYPE REF TO zcx_abapgit_exception
+      RETURNING
+        VALUE(rv_pushed) TYPE abap_bool
+      RAISING
+        zcx_abapgit_exception.
+    METHODS raise_not_committed
+      IMPORTING
+        !ix_error TYPE REF TO zcx_abapgit_exception
+      RAISING
+        zcx_abapgit_exception.
+    METHODS review_again
+      IMPORTING
+        !iv_reason      TYPE string
+      RETURNING
+        VALUE(rv_state) TYPE i
+      RAISING
+        zcx_abapgit_exception.
     METHODS render_stage_summary
       RETURNING
         VALUE(ri_html) TYPE REF TO zif_abapgit_html
@@ -121,6 +178,71 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD commit.
+
+    DATA lx_error TYPE REF TO zcx_abapgit_exception.
+    DATA lv_message TYPE string.
+
+    " new branch fields not needed in commit data
+    mo_form_data->strict( abap_false ).
+
+    mo_form_data->to_abap( CHANGING cs_container = ms_commit ).
+
+    REPLACE ALL OCCURRENCES
+      OF cl_abap_char_utilities=>cr_lf
+      IN ms_commit-body
+      WITH cl_abap_char_utilities=>newline.
+
+    IF mv_push_unclear = abap_true.
+      IF is_remote_unchanged( ) = abap_false.
+        rv_state = review_again( 'The previous commit may have been pushed' ).
+        RETURN.
+      ENDIF.
+      mv_push_unclear = abap_false.
+    ENDIF.
+
+    create_new_branch( ).
+
+    lv_message = 'Commit was successful'.
+    CLEAR mv_head.
+    TRY.
+        note_head( ).
+        zcl_abapgit_services_git=>commit(
+          is_commit         = ms_commit
+          iv_save_committer = abap_true
+          ii_repo_online    = mi_repo_online
+          io_stage          = mo_stage ).
+        MESSAGE lv_message TYPE 'S'.
+      CATCH zcx_abapgit_auth_required zcx_abapgit_cancel INTO lx_error.
+        " Nothing was pushed. zcl_abapgit_gui asks for the credentials and repeats the event
+        CLEAR mv_head.
+        RAISE EXCEPTION lx_error.
+      CATCH zcx_abapgit_exception INTO lx_error.
+        IF is_pushed_after_error( lx_error ) = abap_false.
+          rv_state = review_again( lx_error->get_text( ) ).
+          RETURN.
+        ENDIF.
+        lv_message = |{ lv_message }, but then an error occurred: { lx_error->get_text( ) }|.
+        MESSAGE lv_message TYPE 'S' DISPLAY LIKE 'W'.
+    ENDTRY.
+
+    rv_state = zcl_abapgit_gui=>c_event_state-go_back_to_bookmark.
+    IF iv_continue = abap_true.
+      " The push is complete: a refresh failure must not leave a retryable commit form
+      mv_closed = abap_true.
+      TRY.
+          IF mo_patch->continue_patching( ms_commit ) = abap_true.
+            rv_state = zcl_abapgit_gui=>c_event_state-re_render.
+          ENDIF.
+        CATCH zcx_abapgit_exception INTO lx_error.
+          lv_message = |Commit was successful, but continuing patching failed: { lx_error->get_text( ) }|.
+          MESSAGE lv_message TYPE 'S' DISPLAY LIKE 'W'.
+      ENDTRY.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD constructor.
 
     super->constructor( ).
@@ -151,13 +273,47 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
       EXPORTING
         ii_repo_online = ii_repo_online
         io_stage       = io_stage
-        io_patch       = io_patch
-        is_commit      = is_commit
         iv_sci_result  = iv_sci_result.
 
     ri_page = zcl_abapgit_gui_page_hoc=>create(
       iv_page_title      = 'Commit'
       ii_child_component = lo_component ).
+
+  ENDMETHOD.
+
+
+  METHOD create_embedded.
+
+    ASSERT io_patch IS BOUND.
+
+    CREATE OBJECT ro_form
+      EXPORTING
+        ii_repo_online = ii_repo_online
+        io_stage       = io_stage
+        io_patch       = io_patch
+        is_commit      = is_commit.
+
+  ENDMETHOD.
+
+
+  METHOD create_new_branch.
+
+    DATA lv_new_branch_name TYPE string.
+
+    lv_new_branch_name = mo_form_data->get( c_id-new_branch_name ).
+    IF lv_new_branch_name IS INITIAL.
+      RETURN.
+    ENDIF.
+
+    " creates a new branch and automatically switches to it
+    lv_new_branch_name = branch_name_to_internal( lv_new_branch_name ).
+    mi_repo_online->create_branch( lv_new_branch_name ).
+
+    " A retry after an error must not create it again
+    mv_created_branch = lv_new_branch_name.
+    mo_form_data->set(
+      iv_key = c_id-new_branch_name
+      iv_val = '' ).
 
   ENDMETHOD.
 
@@ -333,9 +489,88 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
         iv_action = c_event-adjust_message ).
     ENDIF.
 
+    IF mo_patch IS BOUND.
+      lv_button_text = 'Cancel'.
+    ELSE.
+      lv_button_text = 'Back'.
+    ENDIF.
     ro_form->command(
-      iv_label  = 'Back'
+      iv_label  = lv_button_text
       iv_action = zif_abapgit_definitions=>c_action-go_back ).
+
+  ENDMETHOD.
+
+
+  METHOD is_closed.
+    rv_yes = mv_closed.
+  ENDMETHOD.
+
+
+  METHOD is_pushed_after_error.
+
+    " An error can also come after the remote has accepted the push, for example from an exit.
+    " Returns false if the remote branch has changed, but it is not known by whom.
+    " Raises the error if nothing was pushed
+
+    DATA lv_unchanged TYPE abap_bool.
+
+    IF mv_head IS INITIAL.
+      raise_not_committed( ix_error ).
+    ENDIF.
+
+    TRY.
+        rv_pushed = boolc( mi_repo_online->get_current_remote( ) <> mv_head ).
+        IF rv_pushed = abap_false.
+          lv_unchanged = is_remote_unchanged( ).
+        ENDIF.
+      CATCH zcx_abapgit_exception.
+        " Check again before the next push
+        mv_push_unclear = abap_true.
+        lv_unchanged = abap_true.
+    ENDTRY.
+
+    IF lv_unchanged = abap_true.
+      raise_not_committed( ix_error ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD is_remote_unchanged.
+
+    DATA ls_branch TYPE zif_abapgit_git_definitions=>ty_git_branch.
+
+    ls_branch = zcl_abapgit_git_factory=>get_git_transport(
+                                      )->branches( mi_repo_online->get_url( )
+                                      )->find_by_name( mi_repo_online->get_selected_branch( ) ).
+    rv_yes = boolc( ls_branch-sha1 = mv_head ).
+
+  ENDMETHOD.
+
+
+  METHOD note_head.
+
+    " Otherwise the push is refused anyway
+    IF mi_repo_online->get_selected_branch( ) CP zif_abapgit_git_definitions=>c_git_branch-heads
+        AND mi_repo_online->get_selected_commit( ) IS INITIAL.
+      mv_head = mi_repo_online->get_current_remote( ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD raise_not_committed.
+
+    DATA lv_branch TYPE string.
+
+    IF mv_created_branch IS INITIAL.
+      RAISE EXCEPTION ix_error.
+    ENDIF.
+
+    lv_branch = zcl_abapgit_git_branch_utils=>get_display_name( mv_created_branch ).
+    zcx_abapgit_exception=>raise(
+      iv_text     = |{ ix_error->get_text( ) } (branch { lv_branch } was created and is now selected)|
+      ix_previous = ix_error ).
 
   ENDMETHOD.
 
@@ -421,6 +656,24 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD review_again.
+
+    DATA lv_message TYPE string.
+
+    lv_message = |{ iv_reason }. The remote branch has changed, please review the changes again|.
+
+    IF mo_patch IS NOT BOUND.
+      zcx_abapgit_exception=>raise( lv_message ).
+    ENDIF.
+
+    mv_closed = abap_true.
+    mo_patch->refresh_from_remote( ).
+    MESSAGE lv_message TYPE 'S' DISPLAY LIKE 'W'.
+    rv_state = zcl_abapgit_gui=>c_event_state-re_render.
+
+  ENDMETHOD.
+
+
   METHOD validate_form.
 
     DATA: lt_branches        TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt,
@@ -459,14 +712,25 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
 
 
   METHOD zif_abapgit_gui_event_handler~on_event.
-    DATA lv_new_branch_name   TYPE string.
     DATA lv_comment           TYPE string.
     DATA lv_body              TYPE string.
     DATA li_exit              TYPE REF TO zif_abapgit_exit.
-    DATA lx_error             TYPE REF TO zcx_abapgit_exception.
-    DATA lv_error             TYPE string.
+
+    IF mo_patch IS BOUND AND ii_event->mv_action = zif_abapgit_definitions=>c_action-go_back.
+      " Also F3 and Escape, see zcl_abapgit_gui->back_graceful
+      mv_closed = abap_true.
+      rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
+      RETURN.
+    ENDIF.
 
     mo_form_data = mo_form_util->normalize( ii_event->form_data( ) ).
+    IF mv_created_branch IS NOT INITIAL
+        AND branch_name_to_internal( mo_form_data->get( c_id-new_branch_name ) ) = mv_created_branch.
+      " The same request again, after asking for the credentials
+      mo_form_data->set(
+        iv_key = c_id-new_branch_name
+        iv_val = '' ).
+    ENDIF.
 
     CASE ii_event->mv_action.
       WHEN c_event-adjust_message.
@@ -498,45 +762,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
         mo_validation_log = validate_form( mo_form_data ).
 
         IF mo_validation_log->is_empty( ) = abap_true.
-
-          " new branch fields not needed in commit data
-          mo_form_data->strict( abap_false ).
-
-          mo_form_data->to_abap( CHANGING cs_container = ms_commit ).
-
-          REPLACE ALL OCCURRENCES
-            OF cl_abap_char_utilities=>cr_lf
-            IN ms_commit-body
-            WITH cl_abap_char_utilities=>newline.
-
-          lv_new_branch_name = mo_form_data->get( c_id-new_branch_name ).
-          " create new branch and commit to it if branch name is not empty
-          IF lv_new_branch_name IS NOT INITIAL.
-            lv_new_branch_name = branch_name_to_internal( lv_new_branch_name ).
-            " creates a new branch and automatically switches to it
-            mi_repo_online->create_branch( lv_new_branch_name ).
-          ENDIF.
-
-          zcl_abapgit_services_git=>commit(
-            is_commit         = ms_commit
-            iv_save_committer = abap_true
-            ii_repo_online    = mi_repo_online
-            io_stage          = mo_stage ).
-
-          MESSAGE 'Commit was successful' TYPE 'S'.
-
-          rs_handled-state = zcl_abapgit_gui=>c_event_state-go_back_to_bookmark.
-          IF ii_event->mv_action = c_event-commit_patch.
-            " The push is complete: a refresh failure must not leave a retryable commit page
-            TRY.
-                IF mo_patch->continue_patching( ms_commit ) = abap_true.
-                  rs_handled-state = zcl_abapgit_gui=>c_event_state-go_back.
-                ENDIF.
-              CATCH zcx_abapgit_exception INTO lx_error.
-                lv_error = |Commit was successful, but continuing patching failed: { lx_error->get_text( ) }|.
-                MESSAGE lv_error TYPE 'S' DISPLAY LIKE 'W'.
-            ENDTRY.
-          ENDIF.
+          rs_handled-state = commit( boolc( ii_event->mv_action = c_event-commit_patch ) ).
         ELSE.
           rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
         ENDIF.
@@ -572,12 +798,16 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
 
     CREATE OBJECT ri_html TYPE zcl_abapgit_html.
 
-    ri_html->add( '<div class="repo">' ).
-    ri_html->add( '<div id="top" class="paddings">' ).
-    ri_html->add( zcl_abapgit_gui_chunk_lib=>render_repo_top(
-      iv_show_commit = abap_false
-      ii_repo        = mi_repo_online ) ).
-    ri_html->add( '</div>' ).
+    IF mo_patch IS BOUND.
+      ri_html->add( '<div id="top" class="commit-popup">' ).
+    ELSE.
+      ri_html->add( '<div class="repo">' ).
+      ri_html->add( '<div id="top" class="paddings">' ).
+      ri_html->add( zcl_abapgit_gui_chunk_lib=>render_repo_top(
+        iv_show_commit = abap_false
+        ii_repo        = mi_repo_online ) ).
+      ri_html->add( '</div>' ).
+    ENDIF.
 
     ri_html->add( '<div id="stage-summary" class="dialog w800px paddings">' ).
     ri_html->add( render_stage_summary( ) ).

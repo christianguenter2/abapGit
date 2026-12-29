@@ -226,12 +226,28 @@ ENDCLASS.
 
 CLASS lcl_continue_repo DEFINITION FINAL INHERITING FROM zcl_abapgit_repo.
   PUBLIC SECTION.
+    CONSTANTS c_old_head TYPE zif_abapgit_git_definitions=>ty_sha1
+      VALUE '1111111111111111111111111111111111111111'.
+    CONSTANTS c_new_head TYPE zif_abapgit_git_definitions=>ty_sha1
+      VALUE '2222222222222222222222222222222222222222'.
     DATA mv_pushes TYPE i.
+    DATA mv_branches_created TYPE i.
+    DATA mv_head TYPE zif_abapgit_git_definitions=>ty_sha1 VALUE c_old_head.
+    DATA mv_fail_push TYPE abap_bool.
+    DATA mv_fail_after_push TYPE abap_bool.
     INTERFACES zif_abapgit_repo_online.
     METHODS zif_abapgit_repo~get_files_local REDEFINITION.
     METHODS zif_abapgit_repo~get_files_local_filtered REDEFINITION.
     METHODS zif_abapgit_repo~get_files_remote REDEFINITION.
     METHODS zif_abapgit_repo~find_remote_dot_abapgit REDEFINITION.
+ENDCLASS.
+
+CLASS lcl_continue_transport DEFINITION FINAL.
+  PUBLIC SECTION.
+    INTERFACES zif_abapgit_git_transport.
+    INTERFACES zif_abapgit_git_branch_list.
+    DATA mv_head TYPE zif_abapgit_git_definitions=>ty_sha1 VALUE lcl_continue_repo=>c_old_head.
+    DATA mv_unreadable TYPE abap_bool.
 ENDCLASS.
 
 CLASS lcl_continue_user DEFINITION FINAL.
@@ -272,6 +288,8 @@ CLASS ltcl_continue_patching DEFINITION FINAL FOR TESTING
     DATA mo_repo TYPE REF TO lcl_continue_repo.
     DATA mo_patch TYPE REF TO zcl_abapgit_gui_page_patch.
     DATA mo_fixture TYPE REF TO lcl_continue_patch.
+    DATA mo_transport TYPE REF TO lcl_continue_transport.
+    DATA mo_form TYPE REF TO zcl_abapgit_gui_page_commit.
     METHODS setup RAISING cx_static_check.
     METHODS teardown.
     METHODS successive_patches FOR TESTING RAISING cx_static_check.
@@ -281,8 +299,22 @@ CLASS ltcl_continue_patching DEFINITION FINAL FOR TESTING
     METHODS commit_without_remaining FOR TESTING RAISING cx_static_check.
     METHODS commit_refresh_failure FOR TESTING RAISING cx_static_check.
     METHODS commit_refresh_warning FOR TESTING RAISING cx_static_check.
+    METHODS commit_returns_to_bookmark FOR TESTING RAISING cx_static_check.
+    METHODS cancel_closes_form FOR TESTING RAISING cx_static_check.
+    METHODS failed_push_keeps_form FOR TESTING RAISING cx_static_check.
+    METHODS failure_after_push FOR TESTING RAISING cx_static_check.
+    METHODS remote_changed_after_failure FOR TESTING RAISING cx_static_check.
+    METHODS unclear_push_then_changed FOR TESTING RAISING cx_static_check.
+    METHODS unclear_push_then_unchanged FOR TESTING RAISING cx_static_check.
+    METHODS new_branch_and_failed_push FOR TESTING RAISING cx_static_check.
     METHODS commit_patch
+      IMPORTING iv_action         TYPE string DEFAULT 'commit_patch'
+                iv_new_branch     TYPE string OPTIONAL
       RETURNING VALUE(rs_handled) TYPE zif_abapgit_gui_event_handler=>ty_handling_result
+      RAISING   cx_static_check.
+    METHODS commit_fails
+      IMPORTING iv_new_branch  TYPE string OPTIONAL
+      RETURNING VALUE(rv_text) TYPE string
       RAISING   cx_static_check.
 ENDCLASS.
 
@@ -335,6 +367,7 @@ CLASS lcl_continue_repo IMPLEMENTATION.
   METHOD zif_abapgit_repo_online~get_selected_commit.
   ENDMETHOD.
   METHOD zif_abapgit_repo_online~get_current_remote.
+    rv_sha1 = mv_head.
   ENDMETHOD.
   METHOD zif_abapgit_repo_online~select_commit.
   ENDMETHOD.
@@ -344,8 +377,17 @@ CLASS lcl_continue_repo IMPLEMENTATION.
   ENDMETHOD.
   METHOD zif_abapgit_repo_online~push.
     mv_pushes = mv_pushes + 1.
+    IF mv_fail_push = abap_true.
+      zcx_abapgit_exception=>raise( 'Test push failure' ).
+    ENDIF.
+    mv_head = c_new_head.
+    IF mv_fail_after_push = abap_true.
+      zcx_abapgit_exception=>raise( 'Test failure after push' ).
+    ENDIF.
   ENDMETHOD.
   METHOD zif_abapgit_repo_online~create_branch.
+    mv_branches_created = mv_branches_created + 1.
+    ms_data-branch_name = iv_name.
   ENDMETHOD.
   METHOD zif_abapgit_repo_online~check_for_valid_branch.
   ENDMETHOD.
@@ -375,6 +417,27 @@ CLASS lcl_continue_repo IMPLEMENTATION.
     INSERT ls_file INTO TABLE rt_files.
   ENDMETHOD.
   METHOD zif_abapgit_repo~find_remote_dot_abapgit.
+  ENDMETHOD.
+ENDCLASS.
+
+CLASS lcl_continue_transport IMPLEMENTATION.
+  METHOD zif_abapgit_git_transport~branches.
+    IF mv_unreadable = abap_true.
+      zcx_abapgit_exception=>raise( 'Test connection failure' ).
+    ENDIF.
+    ri_branch_list = me.
+  ENDMETHOD.
+  METHOD zif_abapgit_git_branch_list~find_by_name.
+    rs_branch-name = iv_branch_name.
+    rs_branch-sha1 = mv_head.
+  ENDMETHOD.
+  METHOD zif_abapgit_git_branch_list~get_head_symref.
+  ENDMETHOD.
+  METHOD zif_abapgit_git_branch_list~get_all.
+  ENDMETHOD.
+  METHOD zif_abapgit_git_branch_list~get_branches_only.
+  ENDMETHOD.
+  METHOD zif_abapgit_git_branch_list~get_tags_only.
   ENDMETHOD.
 ENDCLASS.
 
@@ -520,6 +583,7 @@ CLASS ltcl_continue_patching IMPLEMENTATION.
     DATA ls_file TYPE zif_abapgit_git_definitions=>ty_file.
     DATA lo_user TYPE REF TO lcl_continue_user.
     DATA lo_settings TYPE REF TO lcl_continue_settings.
+    DATA lo_stage TYPE REF TO zcl_abapgit_stage.
 
     mi_previous_srv = zcl_abapgit_repo_srv=>get_instance( ).
     mi_previous_user = zcl_abapgit_persist_factory=>get_user( ).
@@ -547,30 +611,166 @@ CLASS ltcl_continue_patching IMPLEMENTATION.
         iv_key  = ls_repo-key
         is_file = ls_file.
     mo_patch = mo_fixture.
+
+    CREATE OBJECT mo_transport.
+    zcl_abapgit_git_injector=>set_git_transport( mo_transport ).
+    CREATE OBJECT lo_stage.
+    mo_form = zcl_abapgit_gui_page_commit=>create_embedded(
+      ii_repo_online = mo_repo
+      io_stage       = lo_stage
+      io_patch       = mo_patch ).
   ENDMETHOD.
 
   METHOD teardown.
+    zcl_abapgit_git_injector=>set_git_transport( ).
     zcl_abapgit_repo_srv=>inject_instance( mi_previous_srv ).
     zcl_abapgit_persist_injector=>set_current_user( mi_previous_user ).
     zcl_abapgit_persist_injector=>set_settings( mi_previous_settings ).
   ENDMETHOD.
 
   METHOD commit_patch.
-    DATA lo_page TYPE REF TO zcl_abapgit_gui_page_hoc.
-    DATA lo_commit TYPE REF TO zcl_abapgit_gui_page_commit.
-    DATA lo_stage TYPE REF TO zcl_abapgit_stage.
     DATA lt_postdata TYPE zif_abapgit_html_viewer=>ty_post_data.
+    DATA lv_postdata LIKE LINE OF lt_postdata.
 
-    CREATE OBJECT lo_stage.
-    lo_page ?= zcl_abapgit_gui_page_commit=>create(
-      ii_repo_online = mo_repo
-      io_stage       = lo_stage
-      io_patch       = mo_patch ).
-    lo_commit ?= lo_page->get_child( ).
-    APPEND 'comment=Test&committer_name=Committer&committer_email=test@example.org' TO lt_postdata.
-    rs_handled = lo_commit->zif_abapgit_gui_event_handler~on_event(
-      zcl_abapgit_gui_event=>new( iv_action = 'commit_patch'
+    lv_postdata = |comment=Test&committer_name=Committer&committer_email=test@example.org&new_branch_name={ iv_new_branch }|.
+    APPEND lv_postdata TO lt_postdata.
+    rs_handled = mo_form->zif_abapgit_gui_event_handler~on_event(
+      zcl_abapgit_gui_event=>new( iv_action = iv_action
         it_postdata = lt_postdata ) ).
+  ENDMETHOD.
+
+  METHOD commit_fails.
+    DATA lx_error TYPE REF TO zcx_abapgit_exception.
+    TRY.
+        commit_patch( iv_new_branch = iv_new_branch ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception INTO lx_error.
+        rv_text = lx_error->get_text( ).
+    ENDTRY.
+  ENDMETHOD.
+
+  METHOD commit_returns_to_bookmark.
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+    ls_handled = commit_patch( iv_action = 'commit' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-go_back_to_bookmark ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_repo->mv_pushes
+      exp = 1 ).
+  ENDMETHOD.
+
+  METHOD cancel_closes_form.
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_false ).
+    ls_handled = mo_form->zif_abapgit_gui_event_handler~on_event(
+      zcl_abapgit_gui_event=>new( iv_action = zif_abapgit_definitions=>c_action-go_back ) ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-re_render ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_initial( mo_repo->mv_pushes ).
+  ENDMETHOD.
+
+  METHOD failed_push_keeps_form.
+    mo_repo->mv_fail_push = abap_true.
+    cl_abap_unit_assert=>assert_equals(
+      act = commit_fails( )
+      exp = 'Test push failure' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_false ).
+    cl_abap_unit_assert=>assert_initial( mo_fixture->mv_refreshes ).
+  ENDMETHOD.
+
+  METHOD failure_after_push.
+    " The remote has accepted the commit, it must not be possible to push it again
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+    mo_repo->mv_fail_after_push = abap_true.
+    ls_handled = commit_patch( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-re_render ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_true ).
+  ENDMETHOD.
+
+  METHOD remote_changed_after_failure.
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+    mo_repo->mv_fail_push = abap_true.
+    mo_transport->mv_head = lcl_continue_repo=>c_new_head.
+    ls_handled = commit_patch( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-re_render ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_true ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_fixture->mv_refreshes
+      exp = 1 ).
+  ENDMETHOD.
+
+  METHOD unclear_push_then_changed.
+    mo_repo->mv_fail_push = abap_true.
+    mo_transport->mv_unreadable = abap_true.
+    cl_abap_unit_assert=>assert_equals(
+      act = commit_fails( )
+      exp = 'Test push failure' ).
+
+    mo_repo->mv_fail_push = abap_false.
+    mo_transport->mv_unreadable = abap_false.
+    mo_transport->mv_head = lcl_continue_repo=>c_new_head.
+    commit_patch( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_repo->mv_pushes
+      exp = 1 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_true ).
+  ENDMETHOD.
+
+  METHOD unclear_push_then_unchanged.
+    mo_repo->mv_fail_push = abap_true.
+    mo_transport->mv_unreadable = abap_true.
+    commit_fails( ).
+
+    " Still not readable: nothing is pushed
+    cl_abap_unit_assert=>assert_equals(
+      act = commit_fails( )
+      exp = 'Test connection failure' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_repo->mv_pushes
+      exp = 1 ).
+
+    mo_repo->mv_fail_push = abap_false.
+    mo_transport->mv_unreadable = abap_false.
+    commit_patch( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_repo->mv_pushes
+      exp = 2 ).
+  ENDMETHOD.
+
+  METHOD new_branch_and_failed_push.
+    mo_repo->mv_fail_push = abap_true.
+    cl_abap_unit_assert=>assert_equals(
+      act = commit_fails( 'feature' )
+      exp = 'Test push failure (branch feature was created and is now selected)' ).
+
+    " The same request again does not create it twice
+    mo_repo->mv_fail_push = abap_false.
+    commit_patch( iv_new_branch = 'feature' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_repo->mv_branches_created
+      exp = 1 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_repo->mv_pushes
+      exp = 2 ).
   ENDMETHOD.
 
   METHOD commit_with_remaining_changes.
@@ -578,7 +778,10 @@ CLASS ltcl_continue_patching IMPLEMENTATION.
     ls_handled = commit_patch( ).
     cl_abap_unit_assert=>assert_equals(
       act = ls_handled-state
-      exp = zcl_abapgit_gui=>c_event_state-go_back ).
+      exp = zcl_abapgit_gui=>c_event_state-re_render ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_true ).
     cl_abap_unit_assert=>assert_equals(
       act = mo_repo->mv_pushes
       exp = 1 ).
@@ -685,27 +888,18 @@ CLASS ltcl_continue_patching IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD invalid_commit_keeps_patch.
-    DATA lo_commit TYPE REF TO zcl_abapgit_gui_page_commit.
-    DATA lo_page TYPE REF TO zcl_abapgit_gui_page_hoc.
-    DATA li_repo TYPE REF TO zif_abapgit_repo_online.
-    DATA lo_stage TYPE REF TO zcl_abapgit_stage.
     DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
 
-    li_repo ?= zcl_abapgit_repo_srv=>get_instance( )->get( '1' ).
-    CREATE OBJECT lo_stage.
-    lo_page ?= zcl_abapgit_gui_page_commit=>create(
-      ii_repo_online = li_repo
-      io_stage       = lo_stage
-      io_patch       = mo_patch
-      iv_sci_result  = zif_abapgit_definitions=>c_sci_result-no_run ).
-    lo_commit ?= lo_page->get_child( ).
     " Missing required fields: no push or patch reset may happen
-    ls_handled = lo_commit->zif_abapgit_gui_event_handler~on_event(
+    ls_handled = mo_form->zif_abapgit_gui_event_handler~on_event(
       zcl_abapgit_gui_event=>new( iv_action = 'commit_patch' ) ).
     cl_abap_unit_assert=>assert_equals(
       act = ls_handled-state
       exp = zcl_abapgit_gui=>c_event_state-re_render ).
     cl_abap_unit_assert=>assert_initial( mo_fixture->mv_refreshes ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_false ).
   ENDMETHOD.
 
   METHOD reject_continue_without_patch.
@@ -1014,11 +1208,11 @@ CLASS ltcl_selection IMPLEMENTATION.
     DATA lt_stage TYPE zif_abapgit_definitions=>ty_stage_tt.
     DATA ls_stage LIKE LINE OF lt_stage.
 
-    send( iv_action   = 'patch_stage'
+    send( iv_action   = 'patch_commit'
           iv_selected = mo_fixture->get_line_id( iv_filename = 'a.abap'
                                                  iv_line     = 'one new' ) ).
     " Back from the commit page: a deselected, b selected
-    send( iv_action   = 'patch_stage'
+    send( iv_action   = 'patch_commit'
           iv_selected = mo_fixture->get_line_id( iv_filename = 'b.abap'
                                                  iv_line     = 'b new' ) ).
 
@@ -1038,7 +1232,7 @@ CLASS ltcl_selection IMPLEMENTATION.
     DATA lx_error TYPE REF TO zcx_abapgit_exception.
 
     TRY.
-        send( 'patch_stage' ).
+        send( 'patch_commit' ).
         cl_abap_unit_assert=>fail( ).
       CATCH zcx_abapgit_exception INTO lx_error.
         cl_abap_unit_assert=>assert_equals(
@@ -1059,7 +1253,7 @@ CLASS ltcl_selection IMPLEMENTATION.
                                       iv_line     = 'one new' ).
     lv_two = mo_fixture->get_line_id( iv_filename = 'a.abap'
                                       iv_line     = |two old| ).
-    send( iv_action   = 'patch_stage'
+    send( iv_action   = 'patch_commit'
           iv_selected = |{ lv_one },{ lv_two }| ).
 
     lt_stage = get_stage( ).
@@ -1076,7 +1270,7 @@ CLASS ltcl_selection IMPLEMENTATION.
     DATA lt_stage TYPE zif_abapgit_definitions=>ty_stage_tt.
     DATA ls_stage LIKE LINE OF lt_stage.
 
-    send( iv_action   = 'patch_stage'
+    send( iv_action   = 'patch_commit'
           iv_selected = mo_fixture->get_line_id( iv_filename = 'a.abap'
                                                  iv_line     = 'one new' ) ).
 
@@ -1099,7 +1293,7 @@ CLASS ltcl_selection IMPLEMENTATION.
       iv_remote   = utf8( |b old\n| )
       iv_lstate   = zif_abapgit_definitions=>c_state-deleted ).
     mo_fixture->load( ).
-    send( iv_action   = 'patch_stage'
+    send( iv_action   = 'patch_commit'
           iv_selected = mo_fixture->get_line_id( iv_filename = 'b.abap'
                                                  iv_line     = 'b old' ) ).
 
@@ -1122,7 +1316,7 @@ CLASS ltcl_selection IMPLEMENTATION.
       iv_local    = utf8( |b new| )
       iv_lstate   = zif_abapgit_definitions=>c_state-added ).
     mo_fixture->load( ).
-    send( iv_action   = 'patch_stage'
+    send( iv_action   = 'patch_commit'
           iv_selected = mo_fixture->get_line_id( iv_filename = 'b.abap'
                                                  iv_line     = 'b new' ) ).
 
@@ -1154,7 +1348,7 @@ CLASS ltcl_selection IMPLEMENTATION.
       iv_remote   = utf8( |x old\n| )
       iv_lstate   = zif_abapgit_definitions=>c_state-modified ).
     mo_fixture->load( ).
-    send( iv_action   = 'patch_stage'
+    send( iv_action   = 'patch_commit'
           iv_selected = mo_fixture->get_line_id( iv_filename = 'x_y.abap'
                                                  iv_line     = 'x new' ) ).
 
@@ -1181,7 +1375,7 @@ CLASS ltcl_selection IMPLEMENTATION.
     mo_fixture->load( ).
 
     TRY.
-        send( iv_action   = 'patch_stage'
+        send( iv_action   = 'patch_commit'
               iv_selected = mo_fixture->get_line_id( iv_filename = 'b.abap'
                                                      iv_line     = 'b new' ) ).
         cl_abap_unit_assert=>fail( ).
@@ -1250,12 +1444,12 @@ CLASS ltcl_selection IMPLEMENTATION.
       act = has_file_checkbox( 'b.abap' )
       exp = abap_false ).
     TRY.
-        send( 'patch_stage' ).
+        send( 'patch_commit' ).
         cl_abap_unit_assert=>fail( ).
       CATCH zcx_abapgit_exception INTO lx_error.
         cl_abap_unit_assert=>assert_equals(
           act = lx_error->get_text( )
-          exp = 'Switch off the "Ignore" options in the View menu to stage changes' ).
+          exp = 'Switch off the "Ignore" options in the View menu to commit changes' ).
     ENDTRY.
 
     " A second option and a refresh do not lose the selection either

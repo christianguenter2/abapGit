@@ -77,3 +77,83 @@ test("jump ignores an unknown path and tolerates quotes in it", () => {
   context.runTimers();
   assert.deepEqual(scrolled, []);
 });
+
+// The diff page with two files and its filter menu, rendered with the given page id
+function renderedPage(storage, { pageId = "1", collapsed = false } = {}) {
+  const classList = (...names) => {
+    const set = new Set(names);
+    return { contains: n => set.has(n), add: n => set.add(n), remove: n => set.delete(n) };
+  };
+  const listeners = {};
+  const html = { scrollTop: 0 };
+  const files = [["/a.abap", "abap"], ["/a.xml", "xml"]].map(([file, extension]) => {
+    const content = { classList: collapsed ? classList("diff_content", "nodisplay") : classList("diff_content") };
+    const icon = { classList: classList("icon", collapsed ? "icon-chevron-right" : "icon-chevron-down"),
+      parentElement: { nextElementSibling: content } };
+    return { className: "diff", style: { display: "" }, icon, content,
+      getAttribute: name => ({ "data-file": file, "data-extension": extension })[name],
+      querySelector: selector => selector === ".diff_content" ? content : icon };
+  });
+  const entries = ["abap", "xml"].map(text => {
+    const attrs = { "data-aux": "extension", "data-check": "X" };
+    const icon = { classList: classList("icon", "blue") };
+    return { attrs, icon, children: [{ textContent: text, children: [icon] }],
+      getAttribute: name => attrs[name], setAttribute(name, value) { attrs[name] = value; } };
+  });
+  const button = { classList: classList() };
+  const elements = {
+    "diff-list": { children: files, getAttribute: name => ({ "data-repo-key": "1", "data-page-id": pageId })[name] },
+    "jump": {},
+    "diff-filter": { parentNode: button, querySelectorAll: () => entries }
+  };
+  const context = loadUi({ sessionStorage: storage, addEventListener() {}, document: {
+    addEventListener(name, fn) { (listeners[name] = listeners[name] || []).push(fn); },
+    getElementById: id => elements[id],
+    querySelector: () => html,
+    querySelectorAll: () => []
+  } });
+  const helper = new context.DiffHelper({ ids: { jump: "jump", diffList: "diff-list", filterMenu: "diff-filter" } });
+  const click = () => (listeners.click || []).forEach(fn => fn({ target: {} }));
+  return { context, helper, files, entries, button, html, click };
+}
+
+function memoryStorage() {
+  const data = {};
+  return { getItem: key => key in data ? data[key] : null, setItem(key, value) { data[key] = String(value); } };
+}
+
+test("rendering the same page again keeps filters, collapsed files and scroll position", () => {
+  const storage = memoryStorage();
+  const first = renderedPage(storage);
+  first.helper.onFilter("extension", "xml", false);
+  first.context.onDiffCollapse({ target: first.files[0].icon });
+  first.html.scrollTop = 120;
+  first.click();
+
+  const again = renderedPage(storage);
+  assert.deepEqual(again.files.map(file => file.style.display), ["", "none"]);
+  assert.deepEqual(again.entries.map(entry => entry.attrs["data-check"]), ["X", ""]);
+  assert.equal(again.entries[1].icon.classList.contains("grey"), true);
+  assert.equal(again.button.classList.contains("bgorange"), true);
+  assert.deepEqual(again.files.map(file => file.content.classList.contains("nodisplay")), [true, false]);
+  assert.equal(again.html.scrollTop, 120);
+
+  const other = renderedPage(storage, { pageId: "2" });
+  assert.deepEqual(other.files.map(file => file.style.display), ["", ""]);
+  assert.equal(other.files[0].content.classList.contains("nodisplay"), false);
+  assert.equal(other.html.scrollTop, 0);
+});
+
+test("hiding all diffs is not undone by files that were expanded before", () => {
+  const storage = memoryStorage();
+  renderedPage(storage).click();
+  const hidden = renderedPage(storage, { collapsed: true });
+  assert.deepEqual(hidden.files.map(file => file.content.classList.contains("nodisplay")), [true, true]);
+});
+
+test("the diff page works without browser storage", () => {
+  const page = renderedPage(undefined);
+  page.helper.onFilter("extension", "xml", false);
+  page.click();
+  assert.equal(page.files[1].style.display, "none");
+});

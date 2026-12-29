@@ -39,6 +39,11 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
       RAISING
         zcx_abapgit_exception.
 
+    "! Read the remote again and keep the selection of unchanged lines
+    METHODS refresh_from_remote
+      RAISING
+        zcx_abapgit_exception.
+
     CLASS-METHODS get_patch_data
       IMPORTING
         !iv_patch      TYPE string
@@ -59,13 +64,14 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
       add_menu_begin REDEFINITION,
       add_menu_end REDEFINITION,
       get_sci_result REDEFINITION,
-      refresh REDEFINITION.
+      refresh REDEFINITION,
+      register_handlers REDEFINITION.
 
   PRIVATE SECTION.
 
     CONSTANTS:
       BEGIN OF c_patch_actions,
-        stage TYPE string VALUE 'patch_stage',
+        commit TYPE string VALUE 'patch_commit',
       END OF c_patch_actions .
     " Form field with the ids of all ticked lines
     CONSTANTS c_field_selected TYPE string VALUE 'selected' .
@@ -75,6 +81,8 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
     DATA ms_object TYPE zif_abapgit_definitions=>ty_item.
     DATA mt_files TYPE zif_abapgit_definitions=>ty_stage_tt.
     DATA ms_commit TYPE zif_abapgit_services_git=>ty_commit_fields.
+    " Bound while the commit form is open
+    DATA mo_commit_form TYPE REF TO zcl_abapgit_gui_page_commit.
     DATA mi_repo_online TYPE REF TO zif_abapgit_repo_online .
     DATA mv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result .
 
@@ -184,9 +192,9 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
   METHOD add_menu_end.
 
-    io_menu->add( iv_txt = 'Stage'
-                  iv_act = c_patch_actions-stage
-                  iv_id  = 'stage'
+    io_menu->add( iv_txt = 'Commit'
+                  iv_act = c_patch_actions-commit
+                  iv_id  = c_patch_actions-commit
                   iv_typ = zif_abapgit_html=>c_action_type-dummy ).
 
     " Dummy links, the actions are sent with the selection in JS (based on ID)
@@ -268,7 +276,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     FIELD-SYMBOLS: <ls_diff_file> LIKE LINE OF mt_diff_files.
 
     IF is_review_only( ) = abap_true.
-      zcx_abapgit_exception=>raise( |Switch off the "Ignore" options in the View menu to stage changes| ).
+      zcx_abapgit_exception=>raise( |Switch off the "Ignore" options in the View menu to commit changes| ).
     ENDIF.
 
     CREATE OBJECT ro_stage.
@@ -574,6 +582,21 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD refresh_from_remote.
+    refresh( c_actions-refresh_all ).
+  ENDMETHOD.
+
+
+  METHOD register_handlers.
+
+    " While the commit form is open, only the form reacts
+    IF mo_commit_form IS NOT BOUND.
+      super->register_handlers( ).
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD render_patch.
 
     ii_html->add( |<td class="patch">| ).
@@ -608,7 +631,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
     ri_html->set_title( cl_abap_typedescr=>describe_by_object_ref( me )->get_relative_name( ) ).
     ri_html->add( 'preparePatch();' ).
-    ri_html->add( 'registerStagePatch();' ).
+    ri_html->add( 'registerPatchActions();' ).
 
   ENDMETHOD.
 
@@ -753,18 +776,17 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   METHOD zif_abapgit_gui_event_handler~on_event.
 
     CASE ii_event->mv_action.
-      WHEN c_patch_actions-stage.
+      WHEN c_patch_actions-commit.
 
         apply_selection( ii_event ).
 
-        rs_handled-page = zcl_abapgit_gui_page_commit=>create(
+        mo_commit_form = zcl_abapgit_gui_page_commit=>create_embedded(
           ii_repo_online = mi_repo_online
           io_stage       = build_stage( )
           io_patch       = me
-          is_commit      = ms_commit
-          iv_sci_result  = mv_sci_result ).
+          is_commit      = ms_commit ).
 
-        rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
+        rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
 
       WHEN OTHERS.
 
@@ -795,9 +817,9 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
     ls_hotkey_action-ui_component = 'Patch'.
 
-    ls_hotkey_action-description = |Stage Changes|.
-    ls_hotkey_action-action      = |stagePatch|.
-    ls_hotkey_action-hotkey      = |s|.
+    ls_hotkey_action-description = |Commit|.
+    ls_hotkey_action-action      = |commitPatch|.
+    ls_hotkey_action-hotkey      = |c|.
     INSERT ls_hotkey_action INTO TABLE rt_hotkey_actions.
 
     ls_hotkey_action-description = |Refresh Local|.
@@ -815,13 +837,19 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
   METHOD zif_abapgit_gui_renderable~render.
 
-    register_handlers( ).
+    IF mo_commit_form IS BOUND AND mo_commit_form->is_closed( ) = abap_true.
+      CLEAR mo_commit_form.
+    ENDIF.
 
     CLEAR mv_section_count.
 
     ri_html = super->zif_abapgit_gui_renderable~render( ).
 
     register_deferred_script( render_scripts( ) ).
+
+    IF mo_commit_form IS BOUND.
+      ri_html->add( zcl_abapgit_gui_in_page_modal=>create( mo_commit_form ) ).
+    ENDIF.
 
   ENDMETHOD.
 ENDCLASS.

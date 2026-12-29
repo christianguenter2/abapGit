@@ -141,6 +141,8 @@ CLASS zcl_abapgit_gui_page_diff_base DEFINITION
       END OF ty_view.
     DATA mt_delayed_lines TYPE zif_abapgit_definitions=>ty_diffs_tt .
     DATA mv_repo_key TYPE zif_abapgit_persistence=>ty_repo-key .
+    " Tells the frontend that it is still the same page, see DiffHelper in JS
+    DATA mv_page_id TYPE string.
     DATA ms_view TYPE ty_view.
 
 
@@ -622,7 +624,13 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
   METHOD constructor.
 
+    DATA lv_timestamp TYPE timestampl.
+
     super->constructor( ).
+
+    GET TIME STAMP FIELD lv_timestamp.
+    mv_page_id = |{ lv_timestamp }|.
+
     mv_unified  = zcl_abapgit_persist_factory=>get_user( )->get_diff_unified( ).
     mv_repo_key = iv_key.
     mv_changed_by = iv_changed_by.
@@ -1287,6 +1295,7 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
     ri_html->set_title( cl_abap_typedescr=>describe_by_object_ref( me )->get_relative_name( ) ).
 
+    ri_html->add( 'addMarginBottom();' ). " First, the scroll position can be below the last file
     ri_html->add( 'restoreScrollPosition();' ).
     ri_html->add( 'var gHelper = new DiffHelper({' ).
     ri_html->add( '  ids: {' ).
@@ -1295,8 +1304,6 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
     ri_html->add( '    filterMenu:  "diff-filter",' ).
     ri_html->add( '  }' ).
     ri_html->add( '});' ).
-
-    ri_html->add( 'addMarginBottom();' ).
 
     IF mi_repo IS NOT INITIAL.
       ri_html->add( 'var gGoJumpPalette = new CommandPalette(enumerateJumpAllFiles, {' ).
@@ -1523,7 +1530,7 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
       ri_html->add( `</div>` ).
     ENDIF.
 
-    ri_html->add( |<div id="diff-list" data-repo-key="{ mv_repo_key }">| ).
+    ri_html->add( |<div id="diff-list" data-repo-key="{ mv_repo_key }" data-page-id="{ mv_page_id }">| ).
 
     LOOP AT mt_diff_files INTO ls_diff_file.
       li_progress->show(

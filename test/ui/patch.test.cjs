@@ -30,8 +30,8 @@ test("section 1 changes only its own lines, including the submitted selection", 
   sections[0].checked = true;
   patch.onClickSectionCheckbox({ srcElement: { ...sections[0], nodeName: "INPUT" } });
   assert.deepEqual(lines.map(line => line.checked), [true, true, false, false, false]);
-  patch.submitPatch("patch_stage");
-  assert.deepEqual(submissions[0], { action: "patch_stage", fields: ["selected"],
+  patch.submitPatch("patch_commit");
+  assert.deepEqual(submissions[0], { action: "patch_commit", fields: ["selected"],
     selected: lines.slice(0, 2).map(line => line.id) });
   patch.onClickSectionCheckbox({ srcElement: { ...sections[0], checked: false, nodeName: "INPUT" } });
   assert.ok(lines.every(line => !line.checked));
@@ -103,12 +103,12 @@ test("every action that renders the page again sends the selection", () => {
   } });
   const submissions = [];
   context.submitSapeventForm = (params, action) => submissions.push([action, Array.from(params.selected)]);
-  new context.Patch().registerStagePatch();
-  listeners.stage();
+  new context.Patch().registerPatchActions();
+  listeners.patch_commit();
   listeners.refresh_all();
   listeners.toggle_hidden_chars();
   assert.deepEqual(submissions, [
-    ["patch_stage", ["patch_line_1_1_1"]],
+    ["patch_commit", ["patch_line_1_1_1"]],
     ["refresh_all", ["patch_line_1_1_1"]],
     ["toggle_hidden_chars", ["patch_line_1_1_1"]]
   ]);

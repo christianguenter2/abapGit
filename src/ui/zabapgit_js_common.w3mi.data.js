@@ -37,7 +37,7 @@
 /* exported onDiffCollapse
    -- zcl_abapgit_gui_page_diff_base->render_diff_head */
 
-/* exported preparePatch, registerStagePatch
+/* exported preparePatch, registerPatchActions
    -- zcl_abapgit_gui_page_patch->render_scripts */
 
 /* exported setKeyBindings
@@ -1372,6 +1372,19 @@ CheckListWrapper.prototype.onClick = function(e) {
   }
 };
 
+// Shows an entry as checked or not, without calling the callback
+CheckListWrapper.prototype.setChecked = function(aux, option, isChecked) {
+  var found = false;
+  [].forEach.call(this.id.querySelectorAll("li[data-aux]"), function(nodeLi) {
+    var nodeA = nodeLi.children[0];
+    if (!nodeA || nodeLi.getAttribute("data-aux") !== aux || nodeA.textContent.trim() !== option.trim()) return;
+    setIconActive(nodeA.children[0], isChecked);
+    nodeLi.setAttribute("data-check", isChecked ? "X" : "");
+    found = true;
+  });
+  return found;
+};
+
 // === Diff Page ===
 
 function DiffHelper(params) {
@@ -1389,7 +1402,82 @@ function DiffHelper(params) {
     this.checkList        = new CheckListWrapper(params.ids.filterMenu, this.onFilter.bind(this), this.onFilterOnlyMyChanges.bind(this));
     this.dom.filterButton = document.getElementById(params.ids.filterMenu).parentNode;
   }
+
+  this.keepState();
 }
+
+// Rendering the same page again keeps the filters, collapsed files and the scroll
+// position, for example when the commit form opens or closes. Opening another diff
+// page starts anew, it has another page id.
+DiffHelper.prototype.STATE_KEY = "diffPage";
+
+DiffHelper.prototype.keepState = function() {
+  this.pageId = this.dom.diffList.getAttribute("data-page-id");
+  if (!this.pageId) return;
+
+  this.collapsedByDefault = this.getCollapsedFiles().length > 0;
+  this.restoreState(readStoredState("sessionStorage", this.STATE_KEY));
+
+  var save = this.saveState.bind(this);
+  var timer;
+  // After the click handlers of the filter and the collapse icons
+  document.addEventListener("click", save);
+  window.addEventListener("scroll", function() {
+    clearTimeout(timer);
+    timer = setTimeout(save, 100);
+  });
+};
+
+DiffHelper.prototype.saveState = function() {
+  writeStoredState("sessionStorage", this.STATE_KEY, {
+    pageId            : this.pageId,
+    excludedFilters   : this.excludedFilters || [],
+    onlyMyChangesUser : this.onlyMyChangesUser || null,
+    collapsedByDefault: this.collapsedByDefault,
+    collapsedFiles    : this.getCollapsedFiles(),
+    scrollTop         : document.querySelector("html").scrollTop
+  });
+};
+
+DiffHelper.prototype.restoreState = function(state) {
+  if (!state || state.pageId !== this.pageId) return;
+
+  // Without its menu entry a filter could not be switched off again
+  if (state.onlyMyChangesUser && this.checkFilter(state.onlyMyChangesUser, "Only my changes", true)) {
+    this.onFilterOnlyMyChanges(state.onlyMyChangesUser, true);
+  }
+  (state.excludedFilters || []).forEach(function(filter) {
+    if (this.checkFilter(filter.attr, filter.target, false)) this.applyFilter(filter.attr, filter.target, false);
+  }.bind(this));
+
+  // Not after "Hide Diffs" has collapsed or expanded all files
+  if (state.collapsedByDefault === this.collapsedByDefault) {
+    this.iterateDiffList(function(div) {
+      var hide = (state.collapsedFiles || []).indexOf(div.getAttribute("data-file")) >= 0;
+      var icon = div.querySelector(".diff_head .icon");
+      if (icon && hide !== this.isCollapsed(div)) onDiffCollapse({ target: icon });
+    });
+  }
+
+  if (state.scrollTop) document.querySelector("html").scrollTop = state.scrollTop;
+};
+
+DiffHelper.prototype.checkFilter = function(aux, text, isActive) {
+  return !!this.checkList && this.checkList.setChecked(aux, text, isActive);
+};
+
+DiffHelper.prototype.isCollapsed = function(div) {
+  var content = div.querySelector(".diff_content");
+  return !!content && content.classList.contains("nodisplay");
+};
+
+DiffHelper.prototype.getCollapsedFiles = function() {
+  var files = [];
+  this.iterateDiffList(function(div) {
+    if (this.isCollapsed(div)) files.push(div.getAttribute("data-file"));
+  });
+  return files;
+};
 
 DiffHelper.prototype.onJump = function(e) {
   var text = ((e.target && e.target.text) || e);
@@ -2404,11 +2492,11 @@ PatchLine.prototype.ID = "patch_line";
 function Patch() { }
 
 Patch.prototype.ID = {
-  STAGE: "stage"
+  COMMIT: "patch_commit"
 };
 
 Patch.prototype.ACTION = {
-  PATCH_STAGE  : "patch_stage",
+  COMMIT       : "patch_commit",
   REFRESH_LOCAL: "refresh_local",
   REFRESH_ALL  : "refresh_all"
 };
@@ -2562,10 +2650,10 @@ Patch.prototype.clickAllLineCheckboxesInSection = function(oSection, bChecked) {
   }.bind(this));
 };
 
-Patch.prototype.registerStagePatch = function() {
-  var elStage = document.querySelector("#" + this.ID.STAGE);
+Patch.prototype.registerPatchActions = function() {
+  var elCommit = document.querySelector("#" + this.ID.COMMIT);
 
-  elStage.addEventListener("click", this.submitPatch.bind(this, this.ACTION.PATCH_STAGE));
+  elCommit.addEventListener("click", this.submitPatch.bind(this, this.ACTION.COMMIT));
 
   // The other actions that render the page again, their id is the action. They
   // send the selection too, or the latest ticks would be lost.
@@ -2575,8 +2663,8 @@ Patch.prototype.registerStagePatch = function() {
   }.bind(this));
 
   // For the hotkeys
-  window.stagePatch = function() {
-    this.submitPatch(this.ACTION.PATCH_STAGE);
+  window.commitPatch = function() {
+    this.submitPatch(this.ACTION.COMMIT);
   }.bind(this);
 
   window.refreshLocal = memorizeScrollPosition(function() {
@@ -2609,9 +2697,9 @@ function preparePatch() {
   oPatch.preparePatch();
 }
 
-function registerStagePatch() {
+function registerPatchActions() {
   var oPatch = new Patch();
-  oPatch.registerStagePatch();
+  oPatch.registerPatchActions();
 }
 
 // === Command Palette (F1) ===
