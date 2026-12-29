@@ -269,3 +269,22 @@ test("repository overview action links are only available while their list item 
   const commands = context.enumerateUiActions();
   assert.deepEqual([...commands].map(cmd => cmd.isAvailable()), [true, false, true]);
 });
+
+test("a palette does not open behind an in-page popup", () => {
+  let modal = null;
+  const context = loadUi({ document: {
+    addEventListener() {}, getElementById(id) { return id === "modal" ? modal : null; }
+  } });
+  const palette = Object.create(context.CommandPalette.prototype);
+  let toggles = 0;
+  let prevented = 0;
+  palette.toggleKeys = [{ key: "F2", ctrl: false }];
+  palette.toggleDisplay = () => toggles++;
+  const press = () => palette.handleToggleKey({ key: "F2", preventDefault() { prevented++; } });
+  modal = {};
+  press();
+  assert.deepEqual([toggles, prevented], [0, 1]);
+  modal = null;
+  press();
+  assert.deepEqual([toggles, prevented], [1, 2]);
+});

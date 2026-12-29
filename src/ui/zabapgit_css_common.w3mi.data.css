@@ -1674,6 +1674,11 @@ table.unit_tests {
     overflow: auto;
 }
 
+.commit-popup .w800px {
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
 .modal-overlay {
     /* darken and prevent interactions with background */
     z-index: 1000;

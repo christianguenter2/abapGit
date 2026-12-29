@@ -235,6 +235,8 @@ CLASS lcl_continue_repo DEFINITION FINAL INHERITING FROM zcl_abapgit_repo.
     DATA mv_head TYPE zif_abapgit_git_definitions=>ty_sha1 VALUE c_old_head.
     DATA mv_fail_push TYPE abap_bool.
     DATA mv_fail_after_push TYPE abap_bool.
+    DATA mv_login_after_push TYPE abap_bool.
+    DATA mv_head_of_new_branch TYPE zif_abapgit_git_definitions=>ty_sha1.
     INTERFACES zif_abapgit_repo_online.
     METHODS zif_abapgit_repo~get_files_local REDEFINITION.
     METHODS zif_abapgit_repo~get_files_local_filtered REDEFINITION.
@@ -306,6 +308,9 @@ CLASS ltcl_continue_patching DEFINITION FINAL FOR TESTING
     METHODS remote_changed_after_failure FOR TESTING RAISING cx_static_check.
     METHODS unclear_push_then_changed FOR TESTING RAISING cx_static_check.
     METHODS unclear_push_then_unchanged FOR TESTING RAISING cx_static_check.
+    METHODS login_after_push FOR TESTING RAISING cx_static_check.
+    METHODS refresh_fails_before_review FOR TESTING RAISING cx_static_check.
+    METHODS new_branch_already_changed FOR TESTING RAISING cx_static_check.
     METHODS new_branch_and_failed_push FOR TESTING RAISING cx_static_check.
     METHODS commit_patch
       IMPORTING iv_action         TYPE string DEFAULT 'commit_patch'
@@ -384,10 +389,16 @@ CLASS lcl_continue_repo IMPLEMENTATION.
     IF mv_fail_after_push = abap_true.
       zcx_abapgit_exception=>raise( 'Test failure after push' ).
     ENDIF.
+    IF mv_login_after_push = abap_true.
+      RAISE EXCEPTION TYPE zcx_abapgit_auth_required.
+    ENDIF.
   ENDMETHOD.
   METHOD zif_abapgit_repo_online~create_branch.
     mv_branches_created = mv_branches_created + 1.
     ms_data-branch_name = iv_name.
+    IF mv_head_of_new_branch IS NOT INITIAL.
+      mv_head = mv_head_of_new_branch.
+    ENDIF.
   ENDMETHOD.
   METHOD zif_abapgit_repo_online~check_for_valid_branch.
   ENDMETHOD.
@@ -754,6 +765,48 @@ CLASS ltcl_continue_patching IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = mo_repo->mv_pushes
       exp = 2 ).
+  ENDMETHOD.
+
+  METHOD login_after_push.
+    " The GUI would repeat the event after a login, and push again
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+    mo_repo->mv_login_after_push = abap_true.
+    ls_handled = commit_patch( iv_action = 'commit' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-go_back_to_bookmark ).
+  ENDMETHOD.
+
+  METHOD refresh_fails_before_review.
+    " As long as the page does not show the new remote state, nothing is pushed
+    mo_repo->mv_fail_push = abap_true.
+    mo_transport->mv_head = lcl_continue_repo=>c_new_head.
+    mo_fixture->mv_fail_refresh = abap_true.
+    cl_abap_unit_assert=>assert_equals(
+      act = commit_fails( )
+      exp = 'Test refresh failure' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_false ).
+
+    mo_repo->mv_fail_push = abap_false.
+    mo_fixture->mv_fail_refresh = abap_false.
+    commit_patch( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_repo->mv_pushes
+      exp = 1 ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_true ).
+  ENDMETHOD.
+
+  METHOD new_branch_already_changed.
+    mo_repo->mv_head_of_new_branch = lcl_continue_repo=>c_new_head.
+    commit_patch( iv_new_branch = 'feature' ).
+    cl_abap_unit_assert=>assert_initial( mo_repo->mv_pushes ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_form->is_closed( )
+      exp = abap_true ).
   ENDMETHOD.
 
   METHOD new_branch_and_failed_push.

@@ -1424,8 +1424,15 @@ DiffHelper.prototype.keepState = function() {
   document.addEventListener("click", save);
   window.addEventListener("scroll", function() {
     clearTimeout(timer);
-    timer = setTimeout(save, 100);
+    timer = setTimeout(function() {
+      timer = null;
+      save();
+    }, 100);
   });
+  // A hotkey can leave the page right after scrolling
+  document.addEventListener("keydown", function() {
+    if (timer) save();
+  }, true);
 };
 
 DiffHelper.prototype.saveState = function() {
@@ -2834,7 +2841,8 @@ CommandPalette.prototype.handleToggleKey = function(event) {
     return event.key === toggleKey.key && (!toggleKey.ctrl || event.ctrlKey);
   });
   if (!isToggleKey) return;
-  this.toggleDisplay();
+  // Its commands belong to the page behind an in-page popup
+  if (!document.getElementById("modal")) this.toggleDisplay();
   event.preventDefault();
 };
 

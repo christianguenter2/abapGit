@@ -82,6 +82,10 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
     DATA mv_closed TYPE abap_bool.
     " The new branch this form has created. It is selected, a retry commits to it
     DATA mv_created_branch TYPE string.
+    " The commit the new branch starts from, it is the one that was reviewed
+    DATA mv_branch_base TYPE zif_abapgit_git_definitions=>ty_sha1.
+    " The remote has changed, but reading it again has not succeeded yet
+    DATA mv_review_reason TYPE string.
     " The commit the push is based on, initial if it cannot be compared with the remote
     DATA mv_head TYPE zif_abapgit_git_definitions=>ty_sha1.
     " After an error it is not known whether the remote has accepted the push
@@ -98,6 +102,11 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
       RAISING
         zcx_abapgit_exception.
     METHODS note_head
+      RAISING
+        zcx_abapgit_exception.
+    METHODS is_head_advanced
+      RETURNING
+        VALUE(rv_yes) TYPE abap_bool
       RAISING
         zcx_abapgit_exception.
     METHODS is_remote_unchanged
@@ -182,6 +191,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
 
     DATA lx_error TYPE REF TO zcx_abapgit_exception.
     DATA lv_message TYPE string.
+    DATA lv_review_reason TYPE string.
 
     " new branch fields not needed in commit data
     mo_form_data->strict( abap_false ).
@@ -207,24 +217,37 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     CLEAR mv_head.
     TRY.
         note_head( ).
-        zcl_abapgit_services_git=>commit(
-          is_commit         = ms_commit
-          iv_save_committer = abap_true
-          ii_repo_online    = mi_repo_online
-          io_stage          = mo_stage ).
-        MESSAGE lv_message TYPE 'S'.
+        IF mv_branch_base IS INITIAL OR mv_branch_base = mv_head.
+          zcl_abapgit_services_git=>commit(
+            is_commit         = ms_commit
+            iv_save_committer = abap_true
+            ii_repo_online    = mi_repo_online
+            io_stage          = mo_stage ).
+        ELSE.
+          lv_review_reason = 'Somebody else has already committed to the new branch'.
+        ENDIF.
       CATCH zcx_abapgit_auth_required zcx_abapgit_cancel INTO lx_error.
-        " Nothing was pushed. zcl_abapgit_gui asks for the credentials and repeats the event
-        CLEAR mv_head.
-        RAISE EXCEPTION lx_error.
-      CATCH zcx_abapgit_exception INTO lx_error.
-        IF is_pushed_after_error( lx_error ) = abap_false.
-          rv_state = review_again( lx_error->get_text( ) ).
-          RETURN.
+        IF is_head_advanced( ) = abap_false.
+          " Nothing was pushed. zcl_abapgit_gui asks for the credentials and repeats the event
+          RAISE EXCEPTION lx_error.
         ENDIF.
         lv_message = |{ lv_message }, but then an error occurred: { lx_error->get_text( ) }|.
-        MESSAGE lv_message TYPE 'S' DISPLAY LIKE 'W'.
+      CATCH zcx_abapgit_exception INTO lx_error.
+        IF is_pushed_after_error( lx_error ) = abap_true.
+          lv_message = |{ lv_message }, but then an error occurred: { lx_error->get_text( ) }|.
+        ELSE.
+          lv_review_reason = lx_error->get_text( ).
+        ENDIF.
     ENDTRY.
+
+    IF lv_review_reason IS NOT INITIAL.
+      rv_state = review_again( lv_review_reason ).
+      RETURN.
+    ELSEIF lx_error IS BOUND.
+      MESSAGE lv_message TYPE 'S' DISPLAY LIKE 'W'.
+    ELSE.
+      MESSAGE lv_message TYPE 'S'.
+    ENDIF.
 
     rv_state = zcl_abapgit_gui=>c_event_state-go_back_to_bookmark.
     IF iv_continue = abap_true.
@@ -307,6 +330,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
 
     " creates a new branch and automatically switches to it
     lv_new_branch_name = branch_name_to_internal( lv_new_branch_name ).
+    mv_branch_base = mi_repo_online->get_current_remote( ).
     mi_repo_online->create_branch( lv_new_branch_name ).
 
     " A retry after an error must not create it again
@@ -506,6 +530,14 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD is_head_advanced.
+
+    " The repository knows the new commit as soon as the push is complete
+    rv_yes = boolc( mv_head IS NOT INITIAL AND mi_repo_online->get_current_remote( ) <> mv_head ).
+
+  ENDMETHOD.
+
+
   METHOD is_pushed_after_error.
 
     " An error can also come after the remote has accepted the push, for example from an exit.
@@ -519,7 +551,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     ENDIF.
 
     TRY.
-        rv_pushed = boolc( mi_repo_online->get_current_remote( ) <> mv_head ).
+        rv_pushed = is_head_advanced( ).
         IF rv_pushed = abap_false.
           lv_unchanged = is_remote_unchanged( ).
         ENDIF.
@@ -666,8 +698,12 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
       zcx_abapgit_exception=>raise( lv_message ).
     ENDIF.
 
-    mv_closed = abap_true.
+    " Until the page shows the new state, the form must not commit. The refresh can fail
+    " or ask for the credentials first, zcl_abapgit_gui then repeats the commit event
+    mv_review_reason = iv_reason.
     mo_patch->refresh_from_remote( ).
+    CLEAR mv_review_reason.
+    mv_closed = abap_true.
     MESSAGE lv_message TYPE 'S' DISPLAY LIKE 'W'.
     rv_state = zcl_abapgit_gui=>c_event_state-re_render.
 
@@ -715,6 +751,13 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     DATA lv_comment           TYPE string.
     DATA lv_body              TYPE string.
     DATA li_exit              TYPE REF TO zif_abapgit_exit.
+
+    IF mv_review_reason IS NOT INITIAL.
+      IF ii_event->mv_action = c_event-commit OR ii_event->mv_action = c_event-commit_patch.
+        rs_handled-state = review_again( mv_review_reason ).
+      ENDIF.
+      RETURN. " Going back leaves the outdated page
+    ENDIF.
 
     IF mo_patch IS BOUND AND ii_event->mv_action = zif_abapgit_definitions=>c_action-go_back.
       " Also F3 and Escape, see zcl_abapgit_gui->back_graceful
