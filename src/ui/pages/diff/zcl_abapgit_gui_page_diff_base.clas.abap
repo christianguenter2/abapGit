@@ -563,7 +563,6 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
         et_remote = lt_remote
         et_status = lt_status ).
 
-    " Not before the files are read. If this fails, the page keeps its files and selection
     CLEAR mt_diff_files.
 
     IF is_file IS NOT INITIAL.        " Diff for one file
@@ -810,8 +809,8 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
     DATA:
       lt_diff_files_old TYPE zif_abapgit_gui_diff=>ty_file_diffs,
-      lt_files          TYPE zif_abapgit_definitions=>ty_stage_tt.
-
+      lt_files          TYPE zif_abapgit_definitions=>ty_stage_tt,
+      lx_error          TYPE REF TO zcx_abapgit_exception.
 
     lt_diff_files_old = mt_diff_files.
 
@@ -826,7 +825,13 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
     lt_files = modify_files_before_diff_calc( lt_diff_files_old ).
 
-    calculate_diff( it_files = lt_files ).
+    TRY.
+        calculate_diff( it_files = lt_files ).
+      CATCH zcx_abapgit_exception INTO lx_error.
+        " The page keeps its files and selection
+        mt_diff_files = lt_diff_files_old.
+        RAISE EXCEPTION lx_error.
+    ENDTRY.
 
   ENDMETHOD.
 
@@ -1413,6 +1418,7 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
   METHOD zif_abapgit_gui_event_handler~on_event.
 
     DATA ls_view LIKE ms_view.
+    DATA lx_error TYPE REF TO zcx_abapgit_exception.
 
     ls_view = ms_view.
 
@@ -1463,7 +1469,13 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
     " If view has changed, refresh local files recalculating diff, and update menu
     IF ms_view <> ls_view.
       IF ms_view-hide_diffs = ls_view-hide_diffs.
-        refresh( c_actions-refresh_local ).
+        TRY.
+            refresh( c_actions-refresh_local ).
+          CATCH zcx_abapgit_exception INTO lx_error.
+            " The page still shows the diff with the previous options
+            ms_view = ls_view.
+            RAISE EXCEPTION lx_error.
+        ENDTRY.
       ENDIF.
       rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
     ENDIF.

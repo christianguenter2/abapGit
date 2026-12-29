@@ -311,6 +311,7 @@ CLASS ltcl_continue_patching DEFINITION FINAL FOR TESTING
     METHODS login_after_push FOR TESTING RAISING cx_static_check.
     METHODS refresh_fails_before_review FOR TESTING RAISING cx_static_check.
     METHODS new_branch_already_changed FOR TESTING RAISING cx_static_check.
+    METHODS new_branch_changed_standalone FOR TESTING RAISING cx_static_check.
     METHODS new_branch_and_failed_push FOR TESTING RAISING cx_static_check.
     METHODS commit_patch
       IMPORTING iv_action         TYPE string DEFAULT 'commit_patch'
@@ -810,6 +811,29 @@ CLASS ltcl_continue_patching IMPLEMENTATION.
       exp = abap_true ).
   ENDMETHOD.
 
+  METHOD new_branch_changed_standalone.
+    " The commit page opened from Stage has no patch page
+    DATA lo_page TYPE REF TO zcl_abapgit_gui_page_hoc.
+    DATA lo_stage TYPE REF TO zcl_abapgit_stage.
+
+    CREATE OBJECT lo_stage.
+    lo_page ?= zcl_abapgit_gui_page_commit=>create(
+      ii_repo_online = mo_repo
+      io_stage       = lo_stage ).
+    mo_form ?= lo_page->get_child( ).
+    mo_repo->mv_head_of_new_branch = lcl_continue_repo=>c_new_head.
+    TRY.
+        commit_patch( iv_action     = 'commit'
+                      iv_new_branch = 'feature' ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_repo->mv_branches_created
+      exp = 1 ).
+    cl_abap_unit_assert=>assert_initial( mo_repo->mv_pushes ).
+  ENDMETHOD.
+
   METHOD new_branch_and_failed_push.
     mo_repo->mv_fail_push = abap_true.
     cl_abap_unit_assert=>assert_equals(
@@ -1120,6 +1144,8 @@ CLASS ltcl_selection DEFINITION FINAL FOR TESTING
     METHODS ignore_option_is_review_only FOR TESTING RAISING cx_static_check.
     METHODS refresh_drops_changed_line FOR TESTING RAISING cx_static_check.
     METHODS failed_refresh_keeps_ticks FOR TESTING RAISING cx_static_check.
+    METHODS failed_diff_keeps_ticks FOR TESTING RAISING cx_static_check.
+    METHODS failed_toggle_is_review_only FOR TESTING RAISING cx_static_check.
     METHODS becomes_binary FOR TESTING RAISING cx_static_check.
     METHODS becomes_deleted FOR TESTING RAISING cx_static_check.
     METHODS becomes_remote_only FOR TESTING RAISING cx_static_check.
@@ -1579,6 +1605,51 @@ CLASS ltcl_selection IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = lines( get_stage( ) )
       exp = 1 ).
+
+  ENDMETHOD.
+
+  METHOD failed_diff_keeps_ticks.
+
+    " Fails while the diffs are built, after the files were read
+    DATA lv_selected TYPE string.
+
+    mo_fixture->set_file(
+      iv_filename = 'z.abap'
+      iv_local    = utf8( |z new\n| )
+      iv_lstate   = zif_abapgit_definitions=>c_state-added ).
+    mo_fixture->load( ).
+    lv_selected = mo_fixture->get_line_id( iv_filename = 'b.abap'
+                                           iv_line     = 'b new' ).
+    mo_fixture->set_file(
+      iv_filename = 'z.abap'
+      iv_lstate   = zif_abapgit_definitions=>c_state-modified ).
+    TRY.
+        send( iv_action   = 'refresh_all'
+              iv_selected = lv_selected ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( get_stage( ) )
+      exp = 1 ).
+
+  ENDMETHOD.
+
+  METHOD failed_toggle_is_review_only.
+
+    " The page still shows the diff without the ignored changes
+    send( 'toggle_ignore_comments' ).
+    mo_fixture->mv_fail_read = abap_true.
+    TRY.
+        send( 'toggle_ignore_comments' ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
+
+    cl_abap_unit_assert=>assert_equals(
+      act = has_file_checkbox( 'b.abap' )
+      exp = abap_false ).
 
   ENDMETHOD.
 

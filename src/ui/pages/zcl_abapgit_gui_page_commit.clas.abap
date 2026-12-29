@@ -333,6 +333,11 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
       RETURN.
     ENDIF.
 
+    IF mv_reviewed_head IS INITIAL.
+      " The new branch starts here. If somebody pushes to it first, the stage is outdated
+      mv_reviewed_head = mi_repo_online->get_current_remote( ).
+    ENDIF.
+
     " creates a new branch and automatically switches to it
     lv_new_branch_name = branch_name_to_internal( lv_new_branch_name ).
     mi_repo_online->create_branch( lv_new_branch_name ).
