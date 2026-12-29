@@ -15,6 +15,7 @@ INTERFACE zif_abapgit_gui_diff PUBLIC.
       type        TYPE string,
       local_data  TYPE xstring,
       remote_data TYPE xstring,
+      selected    TYPE abap_bool, " whole file, only for files without changed lines
     END OF ty_file_diff.
   TYPES:
     ty_file_diffs TYPE STANDARD TABLE OF ty_file_diff

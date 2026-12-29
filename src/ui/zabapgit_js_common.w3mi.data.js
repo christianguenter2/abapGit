@@ -634,6 +634,8 @@ gKeyboard.isTakenByField = function(element, isArrowKey) {
   if (!element) return false;
   if (element.isContentEditable) return true;
   if (!/^(INPUT|TEXTAREA|SELECT)$/.test(element.nodeName || "")) return false;
+  // Shortcuts still work after ticking a line in the diff
+  if (!isArrowKey && /^(checkbox|radio)$/i.test(element.type || "")) return false;
   return isArrowKey || !element.readOnly;
 };
 
@@ -1620,7 +1622,6 @@ function DiffColumnSelection() {
 
 // Mark the clicked side with a CSS class on the table
 DiffColumnSelection.prototype.mousedownEventListener = function(e) {
-  var unifiedCodeColumnIdx = 3;
   var range;
 
   if (e.button !== 0) return; // left button only
@@ -1655,7 +1656,7 @@ DiffColumnSelection.prototype.mousedownEventListener = function(e) {
     this.selectedColumnIdx = splitCodeColumnIdx;
 
   } else if (td.classList.contains("diff_unified")) {
-    this.selectedColumnIdx = unifiedCodeColumnIdx;
+    this.selectedColumnIdx = td.cellIndex; // there may be a patch column
 
   } else {
     this.selectedColumnIdx = -1;
@@ -2468,6 +2469,7 @@ function setKeyBindings(oKeyMap) {
 //   patch_file_<file>                    patch_file_3
 //   patch_section_<file>_<section>       patch_section_3_1
 //   patch_line_<file>_<section>_<line>   patch_line_3_1_25
+//   patch_whole_<file>                   patch_whole_3, without lines (e.g. binary)
 
 function PatchFile(sId) {
   var oRegex = new RegExp("(" + this.ID + ")_(.*$)");
@@ -2496,6 +2498,10 @@ function PatchLine() { }
 
 PatchLine.prototype.ID = "patch_line";
 
+function PatchWholeFile() { }
+
+PatchWholeFile.prototype.ID = "patch_whole";
+
 function Patch() { }
 
 Patch.prototype.ID = {
@@ -2503,9 +2509,11 @@ Patch.prototype.ID = {
 };
 
 Patch.prototype.ACTION = {
-  COMMIT       : "patch_commit",
-  REFRESH_LOCAL: "refresh_local",
-  REFRESH_ALL  : "refresh_all"
+  COMMIT             : "patch_commit",
+  REFRESH_LOCAL      : "refresh_local",
+  REFRESH_ALL        : "refresh_all",
+  TOGGLE_UNIFIED     : "toggle_unified",
+  TOGGLE_HIDDEN_CHARS: "toggle_hidden_chars"
 };
 
 // For use inside a single quoted selector string
@@ -2517,6 +2525,7 @@ Patch.prototype.preparePatch = function() {
   this.registerClickHandlerForFiles();
   this.registerClickHandlerForSections();
   this.registerClickHandlerForLines();
+  this.registerClickHandlerForSelectorParent(this.buildSelectorInputStartsWithId(PatchWholeFile.prototype.ID), this.getToggledCheckbox);
   this.updateParentCheckboxes(document.querySelectorAll(this.buildSelectorInputStartsWithId(PatchLine.prototype.ID)));
 };
 
@@ -2609,7 +2618,7 @@ Patch.prototype.getToggledCheckbox = function(oEvent) {
   if (oEvent.srcElement.nodeName === "INPUT") {
     elCheckbox = oEvent.srcElement;
   } else {
-    elCheckbox = this.toggleCheckbox(oEvent.srcElement.querySelector("INPUT"));
+    elCheckbox = this.toggleCheckbox((oEvent.currentTarget || oEvent.srcElement).querySelector("INPUT"));
   }
 
   return elCheckbox;
@@ -2674,22 +2683,27 @@ Patch.prototype.registerPatchActions = function() {
     this.submitPatch(this.ACTION.COMMIT);
   }.bind(this);
 
-  window.refreshLocal = memorizeScrollPosition(function() {
-    this.submitPatch(this.ACTION.REFRESH_LOCAL);
-  }.bind(this));
-
-  window.refreshAll = memorizeScrollPosition(function() {
-    this.submitPatch(this.ACTION.REFRESH_ALL);
+  var oHotkeyActions = {
+    refreshLocal     : this.ACTION.REFRESH_LOCAL,
+    refreshAll       : this.ACTION.REFRESH_ALL,
+    toggleUnified    : this.ACTION.TOGGLE_UNIFIED,
+    toggleHiddenChars: this.ACTION.TOGGLE_HIDDEN_CHARS
+  };
+  Object.keys(oHotkeyActions).forEach(function(sName) {
+    window[sName] = memorizeScrollPosition(this.submitPatch.bind(this, oHotkeyActions[sName])).bind(this);
   }.bind(this));
 };
 
-// Sends all ticked lines. The server replaces its selection with them.
+// Sends all ticked lines and whole files. The server replaces its selection with them.
 Patch.prototype.submitPatch = function(action) {
-  submitSapeventForm({ selected: this.collectSelectedLines() }, action, "post");
+  // The latest scroll position, DiffHelper saves it with a delay
+  if (window.gHelper && window.gHelper.saveState) window.gHelper.saveState();
+  submitSapeventForm({ selected: this.collectSelected() }, action, "post");
 };
 
-Patch.prototype.collectSelectedLines = function() {
-  var sSelector = this.buildSelectorInputStartsWithId(PatchLine.prototype.ID);
+Patch.prototype.collectSelected = function() {
+  var sSelector = this.buildSelectorInputStartsWithId(PatchLine.prototype.ID) + ", "
+    + this.buildSelectorInputStartsWithId(PatchWholeFile.prototype.ID);
 
   return [].slice.call(document.querySelectorAll(sSelector))
     .filter(function(elem) {

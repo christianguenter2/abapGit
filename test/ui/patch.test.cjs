@@ -8,13 +8,17 @@ function page(file = "file.abap") {
   const sections = ["patch_section_file.abap_1", "patch_section_file.abap_10", "patch_section_file.abap_11",
     "patch_section_file.abapx_1"].map(id => ({ id: id.replace("file.abap", () => file), checked: false }));
   const files = [{ id: `patch_file_${file}`, checked: false }];
+  const wholeFiles = [{ id: "patch_whole_7", checked: false }, { id: "patch_whole_8", checked: false }];
   const context = loadUi({ document: {
     addEventListener() {},
     getElementById(id) { return [...files, ...sections].find(input => input.id === id) || null },
     querySelectorAll(selector) {
-      const match = selector.match(/^input\[id\^='((?:[^'\\]|\\.)+)'\]$/);
-      assert.ok(match, selector);
-      return [...lines, ...sections].filter(input => input.id.startsWith(match[1].replace(/\\(.)/g, "$1")));
+      const prefixes = selector.split(", ").map(part => {
+        const match = part.match(/^input\[id\^='((?:[^'\\]|\\.)+)'\]$/);
+        assert.ok(match, selector);
+        return match[1].replace(/\\(.)/g, "$1");
+      });
+      return [...lines, ...sections, ...wholeFiles].filter(input => prefixes.some(prefix => input.id.startsWith(prefix)));
     }
   } });
   const patch = new context.Patch();
@@ -22,7 +26,7 @@ function page(file = "file.abap") {
   context.submitSapeventForm = (params, action) => submissions.push({
     action, fields: Object.keys(params), selected: Array.from(params.selected)
   });
-  return { patch, files, lines, sections, submissions };
+  return { patch, files, lines, sections, wholeFiles, submissions };
 }
 
 test("section 1 changes only its own lines, including the submitted selection", () => {
@@ -35,6 +39,21 @@ test("section 1 changes only its own lines, including the submitted selection", 
     selected: lines.slice(0, 2).map(line => line.id) });
   patch.onClickSectionCheckbox({ srcElement: { ...sections[0], checked: false, nodeName: "INPUT" } });
   assert.ok(lines.every(line => !line.checked));
+});
+
+test("a click next to the checkbox toggles it, also on something inside the cell", () => {
+  const { patch } = page();
+  const checkbox = { checked: false };
+  const cell = { querySelector: () => checkbox };
+  patch.getToggledCheckbox({ srcElement: { nodeName: "SPAN", querySelector: () => null }, currentTarget: cell });
+  assert.equal(checkbox.checked, true);
+});
+
+test("a ticked whole file is sent together with the lines", () => {
+  const { patch, lines, wholeFiles, submissions } = page();
+  lines[1].checked = wholeFiles[1].checked = true;
+  patch.submitPatch("patch_commit");
+  assert.deepEqual(submissions[0].selected, [lines[1].id, "patch_whole_8"]);
 });
 
 test("file toggle updates every section and line in that file", () => {
@@ -96,7 +115,7 @@ test("every action that renders the page again sends the selection", () => {
       return selector === "html" ? { scrollTop: 0 } : element(selector.slice(1));
     },
     querySelectorAll(selector) {
-      if (selector === "input[id^='patch_line']") return lines;
+      if (selector === "input[id^='patch_line'], input[id^='patch_whole']") return lines;
       assert.equal(selector, "a[id^='refresh'], a[id^='toggle_']");
       return [element("refresh_all"), element("toggle_hidden_chars")];
     }
@@ -107,9 +126,16 @@ test("every action that renders the page again sends the selection", () => {
   listeners.patch_commit();
   listeners.refresh_all();
   listeners.toggle_hidden_chars();
+  for (const hotkey of ["commitPatch", "refreshLocal", "refreshAll", "toggleUnified", "toggleHiddenChars"]) context.window[hotkey]();
   assert.deepEqual(submissions, [
     ["patch_commit", ["patch_line_1_1_1"]],
     ["refresh_all", ["patch_line_1_1_1"]],
+    ["toggle_hidden_chars", ["patch_line_1_1_1"]],
+    // Hotkeys
+    ["patch_commit", ["patch_line_1_1_1"]],
+    ["refresh_local", ["patch_line_1_1_1"]],
+    ["refresh_all", ["patch_line_1_1_1"]],
+    ["toggle_unified", ["patch_line_1_1_1"]],
     ["toggle_hidden_chars", ["patch_line_1_1_1"]]
   ]);
 });

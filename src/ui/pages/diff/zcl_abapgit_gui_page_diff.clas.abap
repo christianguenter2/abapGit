@@ -19,6 +19,15 @@ CLASS zcl_abapgit_gui_page_diff DEFINITION
 
   PROTECTED SECTION.
   PRIVATE SECTION.
+
+    CLASS-METHODS is_commit_possible
+      IMPORTING
+        !iv_key       TYPE zif_abapgit_persistence=>ty_repo-key
+      RETURNING
+        VALUE(rv_yes) TYPE abap_bool
+      RAISING
+        zcx_abapgit_exception.
+
 ENDCLASS.
 
 
@@ -29,6 +38,16 @@ CLASS zcl_abapgit_gui_page_diff IMPLEMENTATION.
   METHOD create.
 
     DATA lo_component TYPE REF TO zcl_abapgit_gui_page_diff.
+
+    IF is_commit_possible( iv_key ) = abap_true.
+      ri_page = zcl_abapgit_gui_page_patch=>create(
+        iv_key        = iv_key
+        is_file       = is_file
+        is_object     = is_object
+        it_files      = it_files
+        iv_changed_by = iv_changed_by ).
+      RETURN.
+    ENDIF.
 
     CREATE OBJECT lo_component
       EXPORTING
@@ -43,6 +62,24 @@ CLASS zcl_abapgit_gui_page_diff IMPLEMENTATION.
       iv_page_layout        = get_page_layout( )
       ii_page_menu_provider = lo_component
       ii_child_component    = lo_component ).
+
+  ENDMETHOD.
+
+
+  METHOD is_commit_possible.
+
+    DATA li_repo TYPE REF TO zif_abapgit_repo.
+    DATA li_repo_online TYPE REF TO zif_abapgit_repo_online.
+
+    li_repo = zcl_abapgit_repo_srv=>get_instance( )->get( iv_key ).
+    IF li_repo->is_offline( ) = abap_true.
+      RETURN.
+    ENDIF.
+
+    " A tag or a single commit has no branch to push to
+    li_repo_online ?= li_repo.
+    rv_yes = boolc( li_repo_online->get_selected_branch( ) CP zif_abapgit_git_definitions=>c_git_branch-heads
+      AND li_repo_online->get_selected_commit( ) IS INITIAL ).
 
   ENDMETHOD.
 ENDCLASS.

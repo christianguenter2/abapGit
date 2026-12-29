@@ -19,7 +19,7 @@ CLASS zcl_abapgit_gui_page_code_insp DEFINITION
         io_stage                TYPE REF TO zcl_abapgit_stage OPTIONAL
         iv_check_variant        TYPE sci_chkv OPTIONAL
         iv_skip_when_no_results TYPE abap_bool DEFAULT abap_false
-        iv_followup_action      TYPE string DEFAULT c_actions-stage
+        io_patch                TYPE REF TO zcl_abapgit_gui_page_patch OPTIONAL
         iv_changed_by           TYPE syuname OPTIONAL
         ii_obj_filter           TYPE REF TO zif_abapgit_object_filter OPTIONAL
       RETURNING
@@ -29,12 +29,12 @@ CLASS zcl_abapgit_gui_page_code_insp DEFINITION
 
     METHODS constructor
       IMPORTING
-        ii_repo            TYPE REF TO zif_abapgit_repo
-        io_stage           TYPE REF TO zcl_abapgit_stage OPTIONAL
-        iv_check_variant   TYPE sci_chkv OPTIONAL
-        iv_followup_action TYPE string DEFAULT c_actions-stage
-        iv_changed_by      TYPE syuname OPTIONAL
-        ii_obj_filter      TYPE REF TO zif_abapgit_object_filter OPTIONAL
+        ii_repo          TYPE REF TO zif_abapgit_repo
+        io_stage         TYPE REF TO zcl_abapgit_stage OPTIONAL
+        iv_check_variant TYPE sci_chkv OPTIONAL
+        io_patch         TYPE REF TO zcl_abapgit_gui_page_patch OPTIONAL
+        iv_changed_by    TYPE syuname OPTIONAL
+        ii_obj_filter    TYPE REF TO zif_abapgit_object_filter OPTIONAL
       RAISING
         zcx_abapgit_exception.
 
@@ -43,9 +43,12 @@ CLASS zcl_abapgit_gui_page_code_insp DEFINITION
 
     DATA mo_stage         TYPE REF TO zcl_abapgit_stage.
     DATA mv_check_variant    TYPE sci_chkv.
-    DATA mv_followup_action  TYPE string.
+    " The diff page that waits for the result to open its commit form
+    DATA mo_patch            TYPE REF TO zcl_abapgit_gui_page_patch.
     DATA mv_changed_by       TYPE syuname.
     DATA mi_obj_filter       TYPE REF TO zif_abapgit_object_filter.
+    " The last run failed, the findings are from an earlier one
+    DATA mv_outdated         TYPE abap_bool.
 
     METHODS:
       run_code_inspector
@@ -74,6 +77,11 @@ CLASS zcl_abapgit_gui_page_code_insp DEFINITION
       RETURNING
         VALUE(rv_status) TYPE zif_abapgit_definitions=>ty_sci_result.
 
+    "! Only the variant in the repository settings decides about commits
+    METHODS status_for_commit
+      RETURNING
+        VALUE(rv_status) TYPE zif_abapgit_definitions=>ty_sci_result.
+
 ENDCLASS.
 
 
@@ -98,7 +106,7 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
     mi_repo = ii_repo.
     mo_stage = io_stage.
     mv_check_variant = iv_check_variant.
-    mv_followup_action = iv_followup_action.
+    mo_patch = io_patch.
     mv_changed_by = iv_changed_by.
     mi_obj_filter = ii_obj_filter.
     determine_check_variant( ).
@@ -116,7 +124,7 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
         ii_repo                  = ii_repo
         io_stage                 = io_stage
         iv_check_variant         = iv_check_variant
-        iv_followup_action       = iv_followup_action
+        io_patch                 = io_patch
         iv_changed_by            = iv_changed_by
         ii_obj_filter            = ii_obj_filter.
 
@@ -154,6 +162,10 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
 
   METHOD is_stage_allowed.
 
+    IF mv_outdated = abap_true.
+      RETURN.
+    ENDIF.
+
     rv_is_stage_allowed = boolc( NOT (
       mi_repo->get_local_settings( )-block_commit = abap_true AND has_inspection_errors( ) = abap_true ) ).
 
@@ -164,6 +176,8 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
 
     DATA li_code_inspector TYPE REF TO zif_abapgit_code_inspector.
 
+    mv_outdated = abap_true.
+
     li_code_inspector = zcl_abapgit_code_inspector=>get_code_inspector( mi_repo->get_package( ) ).
 
     mt_result = li_code_inspector->run(
@@ -173,6 +187,8 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
     mv_summary = li_code_inspector->get_summary( ).
 
     DELETE mt_result WHERE kind = 'N'.
+
+    mv_outdated = abap_false.
 
   ENDMETHOD.
 
@@ -194,6 +210,20 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD status_for_commit.
+
+    DATA lv_variant TYPE sci_chkv.
+
+    lv_variant = mi_repo->get_local_settings( )-code_inspector_check_variant.
+    IF lv_variant IS INITIAL OR lv_variant = mv_check_variant.
+      rv_status = status( ).
+    ELSE.
+      rv_status = zif_abapgit_definitions=>c_sci_result-no_run.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_gui_event_handler~on_event.
 
     DATA li_repo_online TYPE REF TO zif_abapgit_repo_online.
@@ -207,27 +237,10 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
 
           rs_handled-page   = zcl_abapgit_gui_page_stage=>create(
             ii_repo_online   = li_repo_online
-            iv_sci_result    = status( )
+            iv_sci_result    = status_for_commit( )
             iv_changed_by    = mv_changed_by
             ii_obj_filter    = mi_obj_filter
             ii_force_refresh = abap_true ).
-
-          rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
-
-        ELSE.
-
-          rs_handled-state = zcl_abapgit_gui=>c_event_state-no_more_act.
-
-        ENDIF.
-
-      WHEN c_actions-patch.
-
-        IF is_stage_allowed( ) = abap_true.
-
-          rs_handled-page = zcl_abapgit_gui_page_patch=>create(
-            iv_key        = mi_repo->get_key( )
-            iv_changed_by = mv_changed_by
-            iv_sci_result = status( ) ).
 
           rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
 
@@ -241,7 +254,12 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
 
         li_repo_online ?= mi_repo.
 
-        IF is_stage_allowed( ) = abap_true.
+        IF is_stage_allowed( ) = abap_true AND mo_patch IS BOUND.
+
+          mo_patch->open_commit_form( status( ) ).
+          rs_handled-state = zcl_abapgit_gui=>c_event_state-go_back.
+
+        ELSEIF is_stage_allowed( ) = abap_true.
 
           rs_handled-page = zcl_abapgit_gui_page_commit=>create(
             ii_repo_online = li_repo_online
@@ -257,6 +275,11 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
 
       WHEN c_actions-rerun.
 
+        IF mo_patch IS BOUND.
+          " Commit what is inspected now, not what was changed since
+          mv_outdated = abap_true.
+          mo_patch->refresh_from_local( ).
+        ENDIF.
         run_code_inspector( ).
         rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
 
@@ -273,12 +296,13 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
 
     ls_hotkey_action-ui_component = 'Code Inspector'.
 
-    ls_hotkey_action-action = mv_followup_action.
-    IF ls_hotkey_action-action = c_actions-patch.
-      ls_hotkey_action-description = |Patch|.
-      ls_hotkey_action-hotkey = |a|.
+    IF mo_patch IS BOUND.
+      ls_hotkey_action-description = |Commit|.
+      ls_hotkey_action-action = c_actions-commit.
+      ls_hotkey_action-hotkey = |c|.
     ELSE.
       ls_hotkey_action-description = |Stage|.
+      ls_hotkey_action-action = c_actions-stage.
       ls_hotkey_action-hotkey = |s|.
     ENDIF.
     INSERT ls_hotkey_action INTO TABLE rt_hotkey_actions.
@@ -305,7 +329,7 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    IF mo_stage IS BOUND.
+    IF mo_stage IS BOUND OR mo_patch IS BOUND.
 
       " Staging info already available, we can directly
       " offer to commit
@@ -313,13 +337,6 @@ CLASS zcl_abapgit_gui_page_code_insp IMPLEMENTATION.
       ro_toolbar->add(
         iv_txt = 'Commit'
         iv_act = c_actions-commit
-        iv_opt = lv_opt ).
-
-    ELSEIF mv_followup_action = c_actions-patch.
-
-      ro_toolbar->add(
-        iv_txt = 'Patch'
-        iv_act = c_actions-patch
         iv_opt = lv_opt ).
 
     ELSE.

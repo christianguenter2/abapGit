@@ -19,7 +19,7 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
         VALUE(ri_page)  TYPE REF TO zif_abapgit_gui_renderable
       RAISING
         zcx_abapgit_exception.
-    "! The form alone, to be shown in a popup over the patch page
+    "! The form alone, to be shown in a popup over the diff page
     "! @parameter iv_head | Commit of the remote the changes were reviewed against
     CLASS-METHODS create_embedded
       IMPORTING
@@ -141,6 +141,9 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
         VALUE(ri_html) TYPE REF TO zif_abapgit_html
       RAISING
         zcx_abapgit_exception.
+    METHODS render_remote_changes
+      RETURNING
+        VALUE(ri_html) TYPE REF TO zif_abapgit_html.
     METHODS render_stage_details
       RETURNING
         VALUE(ri_html) TYPE REF TO zif_abapgit_html
@@ -261,7 +264,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
             rv_state = zcl_abapgit_gui=>c_event_state-re_render.
           ENDIF.
         CATCH zcx_abapgit_exception INTO lx_error.
-          lv_message = |Commit was successful, but continuing patching failed: { lx_error->get_text( ) }|.
+          lv_message = |Commit was successful, but reading the remaining changes failed: { lx_error->get_text( ) }|.
           MESSAGE lv_message TYPE 'S' DISPLAY LIKE 'W'.
       ENDTRY.
     ENDIF.
@@ -511,7 +514,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
 
     IF mo_patch IS BOUND.
       ro_form->command(
-        iv_label  = 'Commit and Continue Patching'
+        iv_label  = 'Commit and Continue'
         iv_action = c_event-commit_patch ).
     ENDIF.
 
@@ -612,6 +615,33 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     zcx_abapgit_exception=>raise(
       iv_text     = |{ ix_error->get_text( ) } (branch { lv_branch } was created and is now selected)|
       ix_previous = ix_error ).
+
+  ENDMETHOD.
+
+
+  METHOD render_remote_changes.
+
+    " Files changed on both sides: the commit replaces the change in the remote
+
+    DATA lv_file TYPE string.
+    DATA lv_text TYPE string.
+
+    FIELD-SYMBOLS <ls_stage> LIKE LINE OF mt_stage.
+
+    CREATE OBJECT ri_html TYPE zcl_abapgit_html.
+
+    LOOP AT mt_stage ASSIGNING <ls_stage> WHERE status-rstate IS NOT INITIAL.
+      lv_file = escape( val    = <ls_stage>-file-path && <ls_stage>-file-filename
+                        format = cl_abap_format=>e_html_text ).
+      IF <ls_stage>-method = zif_abapgit_definitions=>c_method-rm.
+        lv_text = |Deletes { lv_file }, which has also changed in the remote|.
+      ELSEIF <ls_stage>-status-rstate = zif_abapgit_definitions=>c_state-deleted.
+        lv_text = |Restores { lv_file }, which was deleted in the remote|.
+      ELSE.
+        lv_text = |Overwrites changes made to { lv_file } in the remote|.
+      ENDIF.
+      ri_html->add( zcl_abapgit_gui_chunk_lib=>render_warning_banner( lv_text ) ).
+    ENDLOOP.
 
   ENDMETHOD.
 
@@ -808,7 +838,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
         rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
       WHEN c_event-commit OR c_event-commit_patch.
         IF ii_event->mv_action = c_event-commit_patch AND mo_patch IS NOT BOUND.
-          zcx_abapgit_exception=>raise( 'Continue patching is only available when committing a patch' ).
+          zcx_abapgit_exception=>raise( 'Commit and Continue is only available on the Diff page' ).
         ENDIF.
         " Validate form entries before committing
         mo_validation_log = validate_form( mo_form_data ).
@@ -831,7 +861,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
 
     IF mo_patch IS BOUND.
       ls_hotkey-ui_component = 'Commit'.
-      ls_hotkey-description = 'Commit and Continue Patching'.
+      ls_hotkey-description = 'Commit and Continue'.
       ls_hotkey-action = c_event-commit_patch.
       ls_hotkey-hotkey = '^Shift+Enter'.
       INSERT ls_hotkey INTO TABLE rt_hotkey_actions.
@@ -863,6 +893,9 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
 
     ri_html->add( '<div id="stage-summary" class="dialog w800px paddings">' ).
     ri_html->add( render_stage_summary( ) ).
+    IF mo_patch IS BOUND.
+      ri_html->add( render_remote_changes( ) ).
+    ENDIF.
     ri_html->add( '</div>' ).
 
     ri_html->add( mo_form->render(

@@ -50,6 +50,8 @@ CLASS zcl_abapgit_gui_page_stage DEFINITION
     DATA mi_repo TYPE REF TO zif_abapgit_repo.
     DATA mi_repo_online TYPE REF TO zif_abapgit_repo_online.
     DATA ms_files TYPE zif_abapgit_definitions=>ty_stage_files .
+    " The commit of the remote ms_files is based on
+    DATA mv_head TYPE zif_abapgit_git_definitions=>ty_sha1.
     DATA mv_seed TYPE string .               " Unique page id to bind JS sessionStorage
     DATA mv_filter_value TYPE string .
     DATA mv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result.
@@ -103,6 +105,9 @@ CLASS zcl_abapgit_gui_page_stage DEFINITION
         VALUE(ri_html) TYPE REF TO zif_abapgit_html
       RAISING
         zcx_abapgit_exception .
+    METHODS update_after_commit
+      RAISING
+        zcx_abapgit_exception.
     METHODS init_files
       RAISING
         zcx_abapgit_exception .
@@ -248,6 +253,7 @@ CLASS zcl_abapgit_gui_page_stage IMPLEMENTATION.
   METHOD init_files.
     ms_files = zcl_abapgit_stage_logic=>get_stage_logic( )->get( ii_repo_online = mi_repo_online
                                                                  ii_obj_filter  = mi_obj_filter ).
+    mv_head = mi_repo_online->get_current_remote( ).
 
     IF lines( ms_files-local ) = 0 AND lines( ms_files-remote ) = 0.
       mi_repo->refresh( ).
@@ -577,9 +583,26 @@ CLASS zcl_abapgit_gui_page_stage IMPLEMENTATION.
           is_branch = ls_branch ).
         mi_repo->refresh( abap_true ).
         init_files( ).
+        mv_sci_result = zif_abapgit_definitions=>c_sci_result-no_run.
       ENDIF.
 
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD update_after_commit.
+
+    " Back from the Diff page, which can commit and stay open
+
+    IF mi_repo_online->get_current_remote( ) = mv_head.
+      RETURN.
+    ENDIF.
+
+    ms_files = zcl_abapgit_stage_logic=>get_stage_logic( )->get( ii_repo_online = mi_repo_online
+                                                                 ii_obj_filter  = mi_obj_filter ).
+    mv_head = mi_repo_online->get_current_remote( ).
+    mv_sci_result = zif_abapgit_definitions=>c_sci_result-no_run.
 
   ENDMETHOD.
 
@@ -625,6 +648,7 @@ CLASS zcl_abapgit_gui_page_stage IMPLEMENTATION.
       WHEN c_action-stage_refresh.
         mi_repo->refresh( abap_true ).
         init_files( ).
+        mv_sci_result = zif_abapgit_definitions=>c_sci_result-no_run. " Local changes are not inspected yet
         rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
       WHEN zif_abapgit_definitions=>c_action-git_branch_switch.
         switch_branch( ). " Uniformly handle state below
@@ -693,6 +717,8 @@ CLASS zcl_abapgit_gui_page_stage IMPLEMENTATION.
           lv_commit_all_txt TYPE string,
           lv_patch_all_txt  TYPE string.
 
+    update_after_commit( ). " The menu is rendered first
+
     ro_toolbar = zcl_abapgit_html_toolbar=>create( 'toolbar-staging' ).
 
     IF lines( ms_files-local ) > 0 OR lines( ms_files-remote ) > 0.
@@ -729,6 +755,10 @@ CLASS zcl_abapgit_gui_page_stage IMPLEMENTATION.
       )->add(
         iv_txt = |Back|
         iv_act = zif_abapgit_definitions=>c_action-go_back ).
+    ELSE.
+      ro_toolbar->add(
+        iv_txt = |Back|
+        iv_act = zif_abapgit_definitions=>c_action-go_back ).
     ENDIF.
 
   ENDMETHOD.
@@ -737,6 +767,7 @@ CLASS zcl_abapgit_gui_page_stage IMPLEMENTATION.
   METHOD zif_abapgit_gui_renderable~render.
 
     handle_picklist_state( ).
+    update_after_commit( ).
 
     CREATE OBJECT ri_html TYPE zcl_abapgit_html.
 
@@ -749,14 +780,20 @@ CLASS zcl_abapgit_gui_page_stage IMPLEMENTATION.
     ri_html->add( zcl_abapgit_gui_chunk_lib=>render_main_language_warning(
       mi_repo->get_dot_abapgit( )->get_main_language( ) ) ).
 
-    ri_html->add( '<div class="stage-container">' ).
-    ri_html->add( render_actions( ) ).
-    ri_html->add( render_list( ) ).
-    ri_html->add( '</div>' ).
+    IF lines( ms_files-local ) = 0 AND lines( ms_files-remote ) = 0.
+      " Everything was committed on the Diff page
+      ri_html->add( '<div class="dummydiv success">No more changes to stage</div>' ).
+      ri_html->add( '</div>' ).
+    ELSE.
+      ri_html->add( '<div class="stage-container">' ).
+      ri_html->add( render_actions( ) ).
+      ri_html->add( render_list( ) ).
+      ri_html->add( '</div>' ).
 
-    ri_html->add( '</div>' ).
+      ri_html->add( '</div>' ).
 
-    register_deferred_script( render_scripts( ) ).
+      register_deferred_script( render_scripts( ) ).
+    ENDIF.
 
     IF mo_popup_picklist IS NOT BOUND OR mo_popup_picklist->is_in_page( ) = abap_false.
       register_handlers( ).

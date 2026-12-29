@@ -18,21 +18,25 @@ INTERFACE zif_abapgit_gui_diff_extra PUBLIC.
       !ii_html TYPE REF TO zif_abapgit_html
       !is_diff TYPE zif_abapgit_gui_diff=>ty_file_diff .
 
-* extra rendering before the default
-  METHODS render_line_split_row
+* extra rendering before the default, for split and unified view
+  METHODS render_line_begin_of_row
     IMPORTING
       !ii_html      TYPE REF TO zif_abapgit_html
       !iv_file_id   TYPE string
       !is_diff_line TYPE zif_abapgit_definitions=>ty_diff
       !iv_index     TYPE sy-tabix
       !iv_fstate    TYPE ty_char1
-      !iv_new       TYPE string
-      !iv_old       TYPE string
     RAISING
       zcx_abapgit_exception .
 
+* extra rendering before the default, for split and unified view
+  METHODS render_table_head_begin_of_row
+    IMPORTING
+      !ii_html TYPE REF TO zif_abapgit_html
+      !is_diff TYPE zif_abapgit_gui_diff=>ty_file_diff .
+
 * extra rendering after the default
-  METHODS render_table_head_non_unified
+  METHODS render_binary
     IMPORTING
       !ii_html TYPE REF TO zif_abapgit_html
       !is_diff TYPE zif_abapgit_gui_diff=>ty_file_diff .

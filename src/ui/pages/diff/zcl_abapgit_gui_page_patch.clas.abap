@@ -1,3 +1,4 @@
+"! The Diff page of a repository that can be committed to, see zcl_abapgit_gui_page_diff
 CLASS zcl_abapgit_gui_page_patch DEFINITION
   PUBLIC
   INHERITING FROM zcl_abapgit_gui_page_diff_base
@@ -44,6 +45,19 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
       RAISING
         zcx_abapgit_exception.
 
+    "! Read the local objects again and keep the selection of unchanged lines
+    METHODS refresh_from_local
+      RAISING
+        zcx_abapgit_exception.
+
+    "! Show the form to commit the selected changes, in a popup over the diff
+    "! @parameter iv_sci_result | Result of the code inspection the user has accepted
+    METHODS open_commit_form
+      IMPORTING
+        !iv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result
+      RAISING
+        zcx_abapgit_exception.
+
     CLASS-METHODS get_patch_data
       IMPORTING
         !iv_patch      TYPE string
@@ -73,7 +87,7 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
       BEGIN OF c_patch_actions,
         commit TYPE string VALUE 'patch_commit',
       END OF c_patch_actions .
-    " Form field with the ids of all ticked lines
+    " Form field with the ids of all ticked lines and whole files
     CONSTANTS c_field_selected TYPE string VALUE 'selected' .
     " The files with the selection while the page is for review only
     DATA mt_kept_selection TYPE zif_abapgit_gui_diff=>ty_file_diffs .
@@ -86,8 +100,18 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
     " Bound while the commit form is open
     DATA mo_commit_form TYPE REF TO zcl_abapgit_gui_page_commit.
     DATA mi_repo_online TYPE REF TO zif_abapgit_repo_online .
+    " Result of the last code inspection, valid for this check variant and the shown changes
     DATA mv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result .
+    DATA mv_sci_variant TYPE sci_chkv .
+    " The findings, as long as the user has not decided to commit anyway
+    DATA mi_findings TYPE REF TO zif_abapgit_gui_renderable .
 
+    METHODS inspect_code
+      RETURNING
+        VALUE(ri_findings) TYPE REF TO zif_abapgit_gui_renderable
+      RAISING
+        zcx_abapgit_exception .
+    METHODS reset_inspection .
     METHODS render_patch
       IMPORTING
         !ii_html      TYPE REF TO zif_abapgit_html
@@ -114,6 +138,17 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
         !it_diff_files  TYPE zif_abapgit_gui_diff=>ty_file_diffs
       RETURNING
         VALUE(rv_count) TYPE i .
+    METHODS select_whole_file
+      IMPORTING
+        !iv_file_id TYPE string
+      RAISING
+        zcx_abapgit_exception .
+    METHODS stage_file
+      IMPORTING
+        !io_stage TYPE REF TO zcl_abapgit_stage
+        !is_file  TYPE zif_abapgit_gui_diff=>ty_file_diff
+      RAISING
+        zcx_abapgit_exception .
     METHODS restore_patch_flags
       IMPORTING
         !it_diff_files_old TYPE zif_abapgit_gui_diff=>ty_file_diffs
@@ -129,7 +164,13 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
         !it_diff               TYPE zif_abapgit_definitions=>ty_diffs_tt
       RETURNING
         VALUE(rv_all_selected) TYPE abap_bool .
-    CLASS-METHODS is_file_selectable
+    CLASS-METHODS has_selectable_lines
+      IMPORTING
+        !is_diff             TYPE zif_abapgit_gui_diff=>ty_file_diff
+      RETURNING
+        VALUE(rv_selectable) TYPE abap_bool .
+    "! Binary files and files without a changed line, for example empty ones
+    CLASS-METHODS is_whole_file_selectable
       IMPORTING
         !is_diff             TYPE zif_abapgit_gui_diff=>ty_file_diff
       RETURNING
@@ -199,6 +240,11 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
                   iv_id  = c_patch_actions-commit
                   iv_typ = zif_abapgit_html=>c_action_type-dummy ).
 
+    io_menu->add( iv_txt = 'Split/Unified'
+                  iv_act = c_actions-toggle_unified
+                  iv_id  = c_actions-toggle_unified
+                  iv_typ = zif_abapgit_html=>c_action_type-dummy ).
+
     " Dummy links, the actions are sent with the selection in JS (based on ID)
     add_view_sub_menu(
       io_menu = io_menu
@@ -229,6 +275,12 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     SPLIT ii_event->form_data( )->get( c_field_selected ) AT ',' INTO TABLE lt_selected.
 
     LOOP AT lt_selected INTO lv_selected.
+
+      IF lv_selected CP 'patch_whole_*'.
+        select_whole_file( substring_after( val = lv_selected
+                                            sub = 'patch_whole_' ) ).
+        CONTINUE.
+      ENDIF.
 
       get_patch_data(
         EXPORTING
@@ -269,13 +321,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   METHOD build_stage.
 
     " Always a new stage: files deselected since the last one must not stay in it
-    DATA: lt_diff          TYPE zif_abapgit_definitions=>ty_diffs_tt,
-          ls_status        TYPE zif_abapgit_definitions=>ty_result,
-          lv_data          TYPE xstring,
-          lv_all_selected  TYPE abap_bool,
-          lo_git_add_patch TYPE REF TO zcl_abapgit_git_add_patch.
-
-    FIELD-SYMBOLS: <ls_diff_file> LIKE LINE OF mt_diff_files.
+    FIELD-SYMBOLS <ls_diff_file> LIKE LINE OF mt_diff_files.
 
     IF is_review_only( ) = abap_true.
       zcx_abapgit_exception=>raise( |Switch off the "Ignore" options in the View menu to commit changes| ).
@@ -284,58 +330,9 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     CREATE OBJECT ro_stage.
 
     LOOP AT mt_diff_files ASSIGNING <ls_diff_file>.
-
-      IF <ls_diff_file>-o_diff IS NOT BOUND.
-        " When we deal with binary files we don't have a diff object.
-        " There's nothing to do because they cannot be patched
-        CONTINUE.
-      ENDIF.
-
-      lt_diff = <ls_diff_file>-o_diff->get( ).
-
-      READ TABLE lt_diff TRANSPORTING NO FIELDS
-                         WITH KEY patch_flag = abap_true.
-      IF sy-subrc <> 0.
-        CONTINUE.
-      ENDIF.
-
-      lv_all_selected = are_all_changes_selected( lt_diff ).
-
-      IF <ls_diff_file>-lstate = zif_abapgit_definitions=>c_state-deleted AND lv_all_selected = abap_true.
-
-        ls_status-lstate = zif_abapgit_definitions=>c_state-deleted.
-        ro_stage->rm(
-          iv_path     = <ls_diff_file>-path
-          is_status   = ls_status
-          iv_filename = <ls_diff_file>-filename ).
-
-      ELSE.
-
-        IF <ls_diff_file>-lstate = zif_abapgit_definitions=>c_state-added AND lv_all_selected = abap_true.
-          ls_status-lstate = zif_abapgit_definitions=>c_state-added.
-        ELSE.
-          ls_status-lstate = zif_abapgit_definitions=>c_state-modified.
-        ENDIF.
-
-        IF lv_all_selected = abap_true.
-          lv_data = <ls_diff_file>-local_data.
-        ELSE.
-          CREATE OBJECT lo_git_add_patch
-            EXPORTING
-              it_diff = lt_diff
-              iv_new  = <ls_diff_file>-local_data
-              iv_old  = <ls_diff_file>-remote_data.
-          lv_data = lo_git_add_patch->get_patch_binary( ).
-        ENDIF.
-
-        ro_stage->add(
-          iv_path     = <ls_diff_file>-path
-          iv_filename = <ls_diff_file>-filename
-          is_status   = ls_status
-          iv_data     = lv_data ).
-
-      ENDIF.
-
+      stage_file(
+        io_stage = ro_stage
+        is_file  = <ls_diff_file> ).
     ENDLOOP.
 
     IF ro_stage->count( ) = 0.
@@ -352,7 +349,11 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     FIELD-SYMBOLS <ls_diff_file> LIKE LINE OF mt_diff_files.
     FIELD-SYMBOLS <ls_diff> LIKE LINE OF lt_diff.
 
-    LOOP AT mt_diff_files ASSIGNING <ls_diff_file> WHERE o_diff IS BOUND.
+    LOOP AT mt_diff_files ASSIGNING <ls_diff_file>.
+      CLEAR <ls_diff_file>-selected.
+      IF <ls_diff_file>-o_diff IS NOT BOUND.
+        CONTINUE.
+      ENDIF.
       lt_diff = <ls_diff_file>-o_diff->get( ).
       LOOP AT lt_diff ASSIGNING <ls_diff> WHERE patch_flag = abap_true.
         set_line_selected(
@@ -386,6 +387,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     mi_repo_online ?= mi_repo.
     mv_reviewed_head = mi_repo_online->get_current_remote( ).
     mv_sci_result = iv_sci_result.
+    mv_sci_variant = mi_repo->get_local_settings( )-code_inspector_check_variant.
     ms_object = is_object.
     mt_files = it_files.
     IF is_file IS NOT INITIAL.
@@ -394,47 +396,22 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
       INSERT ls_file INTO TABLE mt_files.
     ENDIF.
 
-    " While patching we always want to be in split mode
-    CLEAR mv_unified.
-
   ENDMETHOD.
 
 
   METHOD continue_patching.
 
-    DATA ls_settings TYPE zif_abapgit_persistence=>ty_repo-local_settings.
-    DATA li_inspector TYPE REF TO zif_abapgit_code_inspector.
-    DATA lt_results TYPE zif_abapgit_code_inspector=>ty_results.
-
     " Rebuild against the pushed HEAD; old line numbers and selections are no longer valid
     CLEAR mt_kept_selection.
     ms_commit = is_commit.
     CLEAR: ms_commit-comment, ms_commit-body.
+    reset_inspection( ).
     refresh_full( ).
     calculate_diff(
       is_object = ms_object
       it_files  = mt_files ).
     mv_reviewed_head = mi_repo_online->get_current_remote( ).
     rv_has_changes = boolc( mt_diff_files IS NOT INITIAL ).
-
-    " The refreshed SAP objects need a fresh inspection before the next commit
-    mv_sci_result = zif_abapgit_definitions=>c_sci_result-no_run.
-    ls_settings = mi_repo->get_local_settings( ).
-    IF rv_has_changes = abap_true AND ls_settings-code_inspector_check_variant IS NOT INITIAL.
-      li_inspector = zcl_abapgit_code_inspector=>get_code_inspector( mi_repo->get_package( ) ).
-      lt_results = li_inspector->run(
-        iv_variant = ls_settings-code_inspector_check_variant
-        iv_save    = abap_true ).
-      mv_sci_result = zif_abapgit_definitions=>c_sci_result-passed.
-      READ TABLE lt_results WITH KEY kind = 'W' TRANSPORTING NO FIELDS.
-      IF sy-subrc = 0.
-        mv_sci_result = zif_abapgit_definitions=>c_sci_result-warning.
-      ENDIF.
-      READ TABLE lt_results WITH KEY kind = 'E' TRANSPORTING NO FIELDS.
-      IF sy-subrc = 0.
-        mv_sci_result = zif_abapgit_definitions=>c_sci_result-failed.
-      ENDIF.
-    ENDIF.
 
   ENDMETHOD.
 
@@ -445,7 +422,13 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
     FIELD-SYMBOLS <ls_diff_file> LIKE LINE OF it_diff_files.
 
-    LOOP AT it_diff_files ASSIGNING <ls_diff_file> WHERE o_diff IS BOUND.
+    LOOP AT it_diff_files ASSIGNING <ls_diff_file>.
+      IF <ls_diff_file>-selected = abap_true.
+        rv_count = rv_count + 1.
+      ENDIF.
+      IF <ls_diff_file>-o_diff IS NOT BOUND.
+        CONTINUE.
+      ENDIF.
       lt_diff = <ls_diff_file>-o_diff->get( ).
       LOOP AT lt_diff TRANSPORTING NO FIELDS WHERE patch_flag = abap_true.
         rv_count = rv_count + 1.
@@ -469,8 +452,8 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
         iv_sci_result = iv_sci_result.
 
     ri_page = zcl_abapgit_gui_page_hoc=>create(
-      iv_page_title         = 'Patch'
-      iv_page_layout        = zcl_abapgit_gui_page=>c_page_layout-full_width
+      iv_page_title         = 'Diff'
+      iv_page_layout        = get_page_layout( )
       ii_page_menu_provider = lo_component
       ii_child_component    = lo_component ).
 
@@ -512,7 +495,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     ENDIF.
 
     " Checked here too, the page does not offer them
-    IF is_file_selectable( <ls_diff_file> ) = abap_false.
+    IF has_selectable_lines( <ls_diff_file> ) = abap_false.
       zcx_abapgit_exception=>raise( |Changes in { <ls_diff_file>-filename } cannot be selected| ).
     ENDIF.
 
@@ -537,7 +520,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD is_file_selectable.
+  METHOD has_selectable_lines.
 
     DATA ls_stats TYPE zif_abapgit_definitions=>ty_count.
 
@@ -546,9 +529,46 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
       RETURN.
     ENDIF.
 
-    " An empty file has no line to select
     ls_stats = is_diff-o_diff->stats( ).
     rv_selectable = boolc( ls_stats-insert + ls_stats-delete + ls_stats-update > 0 ).
+
+  ENDMETHOD.
+
+
+  METHOD inspect_code.
+
+    " Returns the page with the findings, or nothing if the user can commit
+
+    DATA ls_settings TYPE zif_abapgit_persistence=>ty_repo-local_settings.
+
+    ls_settings = mi_repo->get_local_settings( ).
+
+    IF ls_settings-code_inspector_check_variant <> mv_sci_variant.
+      reset_inspection( ).
+      mv_sci_variant = ls_settings-code_inspector_check_variant.
+    ELSEIF ls_settings-block_commit = abap_true
+        AND mv_sci_result = zif_abapgit_definitions=>c_sci_result-failed.
+      reset_inspection( ). " Commits were not blocked when the user accepted the errors
+    ENDIF.
+
+    IF mv_sci_variant IS INITIAL OR mv_sci_result <> zif_abapgit_definitions=>c_sci_result-no_run.
+      RETURN.
+    ENDIF.
+
+    IF mi_findings IS NOT BOUND.
+      " An inspection that fails raises an exception, it must not count as passed
+      mi_findings = zcl_abapgit_gui_page_code_insp=>create(
+        ii_repo                 = mi_repo
+        io_patch                = me
+        iv_check_variant        = mv_sci_variant
+        iv_skip_when_no_results = abap_true ).
+    ENDIF.
+
+    IF mi_findings IS NOT BOUND.
+      mv_sci_result = zif_abapgit_definitions=>c_sci_result-passed.
+    ENDIF.
+
+    ri_findings = mi_findings.
 
   ENDMETHOD.
 
@@ -564,6 +584,28 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD is_whole_file_selectable.
+
+    rv_selectable = boolc( is_diff-fstate <> c_fstate-remote AND has_selectable_lines( is_diff ) = abap_false ).
+
+  ENDMETHOD.
+
+
+  METHOD open_commit_form.
+
+    mo_commit_form = zcl_abapgit_gui_page_commit=>create_embedded(
+      ii_repo_online = mi_repo_online
+      io_stage       = build_stage( )
+      io_patch       = me
+      iv_head        = mv_reviewed_head
+      is_commit      = ms_commit ).
+
+    mv_sci_result = iv_sci_result.
+    CLEAR mi_findings.
+
+  ENDMETHOD.
+
+
   METHOD refresh.
 
     DATA lt_diff_files_old LIKE mt_diff_files.
@@ -574,6 +616,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
       lt_diff_files_old = mt_kept_selection.
     ENDIF.
 
+    reset_inspection( ).
     super->refresh( iv_action ).
     mv_reviewed_head = mi_repo_online->get_current_remote( ).
 
@@ -584,6 +627,11 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
       restore_patch_flags( lt_diff_files_old ).
     ENDIF.
 
+  ENDMETHOD.
+
+
+  METHOD refresh_from_local.
+    refresh( c_actions-refresh_local ).
   ENDMETHOD.
 
 
@@ -622,8 +670,14 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   METHOD render_patch_head.
 
     ii_html->add( |<th class="patch">| ).
-    IF is_file_selectable( is_diff ) = abap_true AND is_review_only( ) = abap_false.
-      ii_html->add_checkbox( |patch_file_{ is_diff-id }| ).
+    IF is_review_only( ) = abap_false.
+      IF has_selectable_lines( is_diff ) = abap_true.
+        ii_html->add_checkbox( |patch_file_{ is_diff-id }| ).
+      ELSEIF is_whole_file_selectable( is_diff ) = abap_true.
+        ii_html->add_checkbox(
+          iv_id      = |patch_whole_{ is_diff-id }|
+          iv_checked = is_diff-selected ).
+      ENDIF.
     ENDIF.
     ii_html->add( '</th>' ).
 
@@ -637,6 +691,14 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     ri_html->set_title( cl_abap_typedescr=>describe_by_object_ref( me )->get_relative_name( ) ).
     ri_html->add( 'preparePatch();' ).
     ri_html->add( 'registerPatchActions();' ).
+
+  ENDMETHOD.
+
+
+  METHOD reset_inspection.
+
+    mv_sci_result = zif_abapgit_definitions=>c_sci_result-no_run.
+    CLEAR mi_findings.
 
   ENDMETHOD.
 
@@ -663,7 +725,17 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
         CONTINUE. " e.g. new objects
       ENDIF.
 
-      IF <ls_diff_file_old>-o_diff IS NOT BOUND OR is_file_selectable( <ls_diff_file> ) = abap_false.
+      IF <ls_diff_file_old>-selected = abap_true.
+        <ls_diff_file>-selected = boolc(
+          is_whole_file_selectable( <ls_diff_file> ) = abap_true
+          AND <ls_diff_file>-local_data = <ls_diff_file_old>-local_data
+          AND <ls_diff_file>-remote_data = <ls_diff_file_old>-remote_data
+          AND <ls_diff_file>-lstate = <ls_diff_file_old>-lstate
+          AND <ls_diff_file>-rstate = <ls_diff_file_old>-rstate ).
+        CONTINUE.
+      ENDIF.
+
+      IF <ls_diff_file_old>-o_diff IS NOT BOUND OR has_selectable_lines( <ls_diff_file> ) = abap_false.
         CONTINUE. " e.g. binary files, or now changed only in the remote
       ENDIF.
 
@@ -686,9 +758,28 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
     lv_dropped = count_selected_lines( it_diff_files_old ) - count_selected_lines( mt_diff_files ).
     IF lv_dropped > 0.
-      lv_message = |{ lv_dropped } selected line(s) changed and are no longer selected|.
+      lv_message = |{ lv_dropped } selected line(s) or file(s) changed and are no longer selected|.
       MESSAGE lv_message TYPE 'S' DISPLAY LIKE 'W'.
     ENDIF.
+
+  ENDMETHOD.
+
+
+  METHOD select_whole_file.
+
+    FIELD-SYMBOLS <ls_diff_file> LIKE LINE OF mt_diff_files.
+
+    READ TABLE mt_diff_files ASSIGNING <ls_diff_file> WITH KEY id = iv_file_id.
+    IF sy-subrc <> 0.
+      zcx_abapgit_exception=>raise( |Invalid file { iv_file_id }| ).
+    ENDIF.
+
+    " Checked here too, the page does not offer them
+    IF is_whole_file_selectable( <ls_diff_file> ) = abap_false.
+      zcx_abapgit_exception=>raise( |{ <ls_diff_file>-filename } cannot be selected as a whole| ).
+    ENDIF.
+
+    <ls_diff_file>-selected = abap_true.
 
   ENDMETHOD.
 
@@ -716,6 +807,63 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD stage_file.
+
+    DATA: lt_diff          TYPE zif_abapgit_definitions=>ty_diffs_tt,
+          ls_status        TYPE zif_abapgit_definitions=>ty_result,
+          lv_data          TYPE xstring,
+          lv_all_selected  TYPE abap_bool,
+          lo_git_add_patch TYPE REF TO zcl_abapgit_git_add_patch.
+
+    IF is_file-selected = abap_true.
+      lv_all_selected = abap_true.
+    ELSEIF is_file-o_diff IS BOUND.
+      lt_diff = is_file-o_diff->get( ).
+      READ TABLE lt_diff TRANSPORTING NO FIELDS WITH KEY patch_flag = abap_true.
+      IF sy-subrc <> 0.
+        RETURN.
+      ENDIF.
+      lv_all_selected = are_all_changes_selected( lt_diff ).
+    ELSE.
+      RETURN.
+    ENDIF.
+
+    ls_status-obj_type = is_file-obj_type.
+    ls_status-obj_name = is_file-obj_name.
+    ls_status-rstate   = is_file-rstate.
+    ls_status-lstate   = zif_abapgit_definitions=>c_state-modified.
+    IF lv_all_selected = abap_true.
+      ls_status-lstate = is_file-lstate.
+    ENDIF.
+
+    IF ls_status-lstate = zif_abapgit_definitions=>c_state-deleted.
+      io_stage->rm(
+        iv_path     = is_file-path
+        is_status   = ls_status
+        iv_filename = is_file-filename ).
+      RETURN.
+    ENDIF.
+
+    IF lv_all_selected = abap_true.
+      lv_data = is_file-local_data.
+    ELSE.
+      CREATE OBJECT lo_git_add_patch
+        EXPORTING
+          it_diff = lt_diff
+          iv_new  = is_file-local_data
+          iv_old  = is_file-remote_data.
+      lv_data = lo_git_add_patch->get_patch_binary( ).
+    ENDIF.
+
+    io_stage->add(
+      iv_path     = is_file-path
+      iv_filename = is_file-filename
+      is_status   = ls_status
+      iv_data     = lv_data ).
+
+  ENDMETHOD.
+
+
   METHOD zif_abapgit_gui_diff_extra~insert_nav.
 
     " add beacon at beginning of file
@@ -729,7 +877,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     mv_section_count = mv_section_count + 1.
 
     ii_html->add( |<th class="patch">| ).
-    IF is_file_selectable( is_diff ) = abap_true AND is_review_only( ) = abap_false.
+    IF has_selectable_lines( is_diff ) = abap_true AND is_review_only( ) = abap_false.
       ii_html->add_checkbox( |patch_section_{ is_diff-id }_{ mv_section_count }| ).
     ENDIF.
     ii_html->add( '</th>' ).
@@ -759,7 +907,23 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD zif_abapgit_gui_diff_extra~render_line_split_row.
+  METHOD zif_abapgit_gui_diff_extra~render_binary.
+
+    IF is_whole_file_selectable( is_diff ) = abap_false OR is_review_only( ) = abap_true.
+      RETURN.
+    ENDIF.
+
+    ii_html->add( '<br><span class="cursor-pointer">' ).
+    ii_html->add_checkbox(
+      iv_id      = |patch_whole_{ is_diff-id }|
+      iv_checked = is_diff-selected ).
+    ii_html->add( 'Select the whole file' ).
+    ii_html->add( '</span>' ).
+
+  ENDMETHOD.
+
+
+  METHOD zif_abapgit_gui_diff_extra~render_line_begin_of_row.
 
     render_patch( ii_html      = ii_html
                   iv_file_id   = iv_file_id
@@ -770,7 +934,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD zif_abapgit_gui_diff_extra~render_table_head_non_unified.
+  METHOD zif_abapgit_gui_diff_extra~render_table_head_begin_of_row.
 
     render_patch_head( ii_html = ii_html
                        is_diff = is_diff ).
@@ -784,15 +948,15 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
       WHEN c_patch_actions-commit.
 
         apply_selection( ii_event ).
+        build_stage( ). " Nothing to inspect if this is not possible
 
-        mo_commit_form = zcl_abapgit_gui_page_commit=>create_embedded(
-          ii_repo_online = mi_repo_online
-          io_stage       = build_stage( )
-          io_patch       = me
-          iv_head        = mv_reviewed_head
-          is_commit      = ms_commit ).
-
-        rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
+        rs_handled-page = inspect_code( ).
+        IF rs_handled-page IS BOUND.
+          rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
+        ELSE.
+          open_commit_form( mv_sci_result ).
+          rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
+        ENDIF.
 
       WHEN OTHERS.
 
@@ -821,7 +985,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
     DATA ls_hotkey_action LIKE LINE OF rt_hotkey_actions.
 
-    ls_hotkey_action-ui_component = 'Patch'.
+    ls_hotkey_action-ui_component = 'Diff'.
 
     ls_hotkey_action-description = |Commit|.
     ls_hotkey_action-action      = |commitPatch|.
@@ -836,6 +1000,16 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     ls_hotkey_action-description = |Refresh All|.
     ls_hotkey_action-action      = |refreshAll|.
     ls_hotkey_action-hotkey      = |a|.
+    INSERT ls_hotkey_action INTO TABLE rt_hotkey_actions.
+
+    ls_hotkey_action-description = |Toggle Split/Unified|.
+    ls_hotkey_action-action      = |toggleUnified|.
+    ls_hotkey_action-hotkey      = |u|.
+    INSERT ls_hotkey_action INTO TABLE rt_hotkey_actions.
+
+    ls_hotkey_action-description = |Toggle Hidden Characters|.
+    ls_hotkey_action-action      = |toggleHiddenChars|.
+    ls_hotkey_action-hotkey      = |h|.
     INSERT ls_hotkey_action INTO TABLE rt_hotkey_actions.
 
   ENDMETHOD.

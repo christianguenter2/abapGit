@@ -64,6 +64,7 @@ for (const [name, element, typing, arrows] of [
   ["an input", { nodeName: "INPUT" }, true, true],
   ["a text area", { nodeName: "TEXTAREA" }, true, true],
   ["a dropdown", { nodeName: "SELECT" }, true, true],
+  ["a checkbox", { nodeName: "INPUT", type: "checkbox" }, false, true],
   ["editable content", { nodeName: "DIV", isContentEditable: true }, true, true],
   ["a read-only input", { nodeName: "INPUT", readOnly: true }, false, true]
 ]) {

@@ -92,14 +92,6 @@ CLASS zcl_abapgit_gui_router DEFINITION
         VALUE(ri_page)    TYPE REF TO zif_abapgit_gui_renderable
       RAISING
         zcx_abapgit_exception .
-    METHODS get_page_patch
-      IMPORTING
-        !ii_event         TYPE REF TO zif_abapgit_gui_event
-        !iv_changed_by_me TYPE abap_bool DEFAULT abap_false
-      RETURNING
-        VALUE(ri_page)    TYPE REF TO zif_abapgit_gui_renderable
-      RAISING
-        zcx_abapgit_exception .
     METHODS get_page_stage
       IMPORTING
         !ii_event         TYPE REF TO zif_abapgit_gui_event
@@ -148,7 +140,7 @@ CLASS zcl_abapgit_gui_router DEFINITION
         !ii_event       TYPE REF TO zif_abapgit_gui_event
       RETURNING
         VALUE(rv_state) TYPE i .
-    METHODS get_state_diff
+    METHODS get_state_changes
       IMPORTING
         !ii_event       TYPE REF TO zif_abapgit_gui_event
       RETURNING
@@ -157,7 +149,6 @@ CLASS zcl_abapgit_gui_router DEFINITION
       RETURNING VALUE(ri_page) TYPE REF TO zif_abapgit_gui_renderable
       RAISING   zcx_abapgit_exception.
 ENDCLASS.
-
 
 
 CLASS zcl_abapgit_gui_router IMPLEMENTATION.
@@ -294,32 +285,27 @@ CLASS zcl_abapgit_gui_router IMPLEMENTATION.
         rs_handled-page  = zcl_abapgit_gui_page_run_bckg=>create( ).
         rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
       WHEN zif_abapgit_definitions=>c_action-go_repo_diff                    " Go Diff page
-        OR zif_abapgit_definitions=>c_action-go_file_diff.
+        OR zif_abapgit_definitions=>c_action-go_file_diff
+        OR zif_abapgit_definitions=>c_action-go_patch.
         rs_handled-page  = get_page_diff( ii_event ).
-        rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page_w_bookmark.
-      WHEN zif_abapgit_definitions=>c_action-go_repo_diff_me.                " Go Diff page, own changes only
+        rs_handled-state = get_state_changes( ii_event ).
+      WHEN zif_abapgit_definitions=>c_action-go_repo_diff_me                 " Go Diff page, own changes only
+        OR zif_abapgit_definitions=>c_action-go_patch_me.
         rs_handled-page  = get_page_diff( ii_event         = ii_event
                                           iv_changed_by_me = abap_true ).
-        rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page_w_bookmark.
-      WHEN zif_abapgit_definitions=>c_action-go_patch.                       " Go Patch page
-        rs_handled-page  = get_page_patch( ii_event ).
-        rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page_w_bookmark.
-      WHEN zif_abapgit_definitions=>c_action-go_patch_me.                    " Go Patch page, own changes only
-        rs_handled-page  = get_page_patch( ii_event         = ii_event
-                                           iv_changed_by_me = abap_true ).
-        rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page_w_bookmark.
+        rs_handled-state = get_state_changes( ii_event ).
       WHEN zif_abapgit_definitions=>c_action-go_stage.                        " Go Staging page
         rs_handled-page  = get_page_stage( ii_event ).
-        rs_handled-state = get_state_diff( ii_event ).
+        rs_handled-state = get_state_changes( ii_event ).
       WHEN zif_abapgit_definitions=>c_action-go_stage_me.                     " Go Staging page, own changes only
         rs_handled-page  = get_page_stage( ii_event         = ii_event
                                            iv_changed_by_me = abap_true ).
-        rs_handled-state = get_state_diff( ii_event ).
+        rs_handled-state = get_state_changes( ii_event ).
       WHEN zif_abapgit_definitions=>c_action-go_stage_transport.              " Go Staging page by Transport
         rs_handled-page = get_page_stage( ii_event         = ii_event
                                           ii_obj_filter    = go_stage_transport( lv_key )
                                           iv_force_refresh = abap_false ).
-        rs_handled-state = get_state_diff( ii_event ).
+        rs_handled-state = get_state_changes( ii_event ).
       WHEN zif_abapgit_definitions=>c_action-go_tutorial.                     " Go to tutorial
         rs_handled-page  = zcl_abapgit_gui_page_tutorial=>create( ).
         rs_handled-state = zcl_abapgit_gui=>c_event_state-new_page.
@@ -370,58 +356,6 @@ CLASS zcl_abapgit_gui_router IMPLEMENTATION.
       is_file       = ls_file
       is_object     = ls_object
       iv_changed_by = lv_user ).
-
-  ENDMETHOD.
-
-
-
-  METHOD get_page_patch.
-
-    DATA: ls_file       TYPE zif_abapgit_git_definitions=>ty_file,
-          ls_object     TYPE zif_abapgit_definitions=>ty_item,
-          lv_key        TYPE zif_abapgit_persistence=>ty_repo-key,
-          li_repo       TYPE REF TO zif_abapgit_repo,
-          lv_user       TYPE syuname,
-          lv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result.
-
-    lv_key             = ii_event->query( )->get( 'KEY' ).
-    ls_file-path       = ii_event->query( )->get( 'PATH' ).
-    ls_file-filename   = ii_event->query( )->get( 'FILENAME' ). " unescape ?
-    ls_object-obj_type = ii_event->query( )->get( 'OBJ_TYPE' ).
-    ls_object-obj_name = ii_event->query( )->get( 'OBJ_NAME' ). " unescape ?
-
-    lv_sci_result = zif_abapgit_definitions=>c_sci_result-no_run.
-
-    li_repo = zcl_abapgit_repo_srv=>get_instance( )->get( lv_key ).
-
-    IF iv_changed_by_me = abap_true.
-      IF li_repo->is_offline( ) = abap_true.
-        zcx_abapgit_exception=>raise( |Patching is only possible for online repositories.| ).
-      ENDIF.
-      lv_user = sy-uname.
-    ENDIF.
-
-    IF li_repo->get_local_settings( )-code_inspector_check_variant IS NOT INITIAL.
-
-      ri_page = zcl_abapgit_gui_page_code_insp=>create(
-        ii_repo                  = li_repo
-        iv_skip_when_no_results  = abap_true
-        iv_followup_action       = zcl_abapgit_gui_page_codi_base=>c_actions-patch
-        iv_changed_by            = lv_user ).
-      IF ri_page IS INITIAL.
-        lv_sci_result = zif_abapgit_definitions=>c_sci_result-passed.
-      ENDIF.
-
-    ENDIF.
-
-    IF ri_page IS INITIAL.
-      ri_page = zcl_abapgit_gui_page_patch=>create(
-        iv_key        = lv_key
-        is_file       = ls_file
-        is_object     = ls_object
-        iv_changed_by = lv_user
-        iv_sci_result = lv_sci_result ).
-    ENDIF.
 
   ENDMETHOD.
 
@@ -485,10 +419,16 @@ CLASS zcl_abapgit_gui_router IMPLEMENTATION.
   ENDMETHOD.
 
 
-  METHOD get_state_diff.
+  METHOD get_state_changes.
 
-    " Bookmark current page before jumping to diff page
-    IF ii_event->current_page_name( ) CP 'ZCL_ABAPGIT_GUI_PAGE_DIFF'.
+    DATA lv_page TYPE string.
+
+    " Bookmark the current page, a commit returns to it. Not when switching between
+    " Stage and Diff, both return to the page before them
+    lv_page = ii_event->current_page_name( ).
+    IF lv_page = 'ZCL_ABAPGIT_GUI_PAGE_DIFF'
+        OR lv_page = 'ZCL_ABAPGIT_GUI_PAGE_PATCH'
+        OR lv_page = 'ZCL_ABAPGIT_GUI_PAGE_STAGE'.
       rv_state = zcl_abapgit_gui=>c_event_state-new_page.
     ELSE.
       rv_state = zcl_abapgit_gui=>c_event_state-new_page_w_bookmark.

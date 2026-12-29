@@ -238,6 +238,13 @@ CLASS lcl_continue_repo DEFINITION FINAL INHERITING FROM zcl_abapgit_repo.
     DATA mv_login_after_push TYPE abap_bool.
     DATA mv_head_of_new_branch TYPE zif_abapgit_git_definitions=>ty_sha1.
     INTERFACES zif_abapgit_repo_online.
+    METHODS set_inspection
+      IMPORTING
+        iv_variant      TYPE sci_chkv
+        iv_block_commit TYPE abap_bool DEFAULT abap_false.
+    METHODS set_branch
+      IMPORTING
+        iv_name TYPE string.
     METHODS zif_abapgit_repo~get_files_local REDEFINITION.
     METHODS zif_abapgit_repo~get_files_local_filtered REDEFINITION.
     METHODS zif_abapgit_repo~get_files_remote REDEFINITION.
@@ -360,6 +367,13 @@ CLASS lcl_continue_repo_srv IMPLEMENTATION.
 ENDCLASS.
 
 CLASS lcl_continue_repo IMPLEMENTATION.
+  METHOD set_inspection.
+    ms_data-local_settings-code_inspector_check_variant = iv_variant.
+    ms_data-local_settings-block_commit = iv_block_commit.
+  ENDMETHOD.
+  METHOD set_branch.
+    ms_data-branch_name = iv_name.
+  ENDMETHOD.
   METHOD zif_abapgit_repo_online~get_url.
     rv_url = ms_data-url.
   ENDMETHOD.
@@ -904,7 +918,7 @@ CLASS ltcl_continue_patching IMPLEMENTATION.
     ls_handled = commit_patch( ).
     " MESSAGE with a free text fills these fields on SAP, but not in open-abap
     CONCATENATE sy-msgv1 sy-msgv2 sy-msgv3 sy-msgv4 INTO lv_message.
-    lv_act = boolc( lv_message CS 'Commit was successful, but continuing patching failed' ).
+    lv_act = boolc( lv_message CS 'Commit was successful, but reading the remaining changes failed' ).
     cl_abap_unit_assert=>assert_equals(
       act = lv_act
       exp = abap_true ).
@@ -1001,7 +1015,7 @@ CLASS ltcl_continue_patching IMPLEMENTATION.
       CATCH zcx_abapgit_exception INTO lx_error.
         cl_abap_unit_assert=>assert_equals(
           act = lx_error->get_text( )
-          exp = 'Continue patching is only available when committing a patch' ).
+          exp = 'Commit and Continue is only available on the Diff page' ).
     ENDTRY.
   ENDMETHOD.
 ENDCLASS.
@@ -1119,6 +1133,36 @@ CLASS lcl_selection_patch IMPLEMENTATION.
 
 ENDCLASS.
 
+CLASS lcl_inspector DEFINITION FINAL.
+  PUBLIC SECTION.
+    INTERFACES zif_abapgit_code_inspector.
+    DATA mv_runs TYPE i.
+    DATA mv_fail TYPE abap_bool.
+    DATA mv_kind TYPE zif_abapgit_code_inspector=>ty_result-kind.
+ENDCLASS.
+
+CLASS lcl_inspector IMPLEMENTATION.
+  METHOD zif_abapgit_code_inspector~run.
+    DATA ls_result LIKE LINE OF rt_list.
+    mv_runs = mv_runs + 1.
+    IF mv_fail = abap_true.
+      zcx_abapgit_exception=>raise( 'Test inspection failure' ).
+    ENDIF.
+    IF mv_kind IS NOT INITIAL.
+      ls_result-kind = mv_kind.
+      APPEND ls_result TO rt_list.
+    ENDIF.
+  ENDMETHOD.
+  METHOD zif_abapgit_code_inspector~get_summary.
+  ENDMETHOD.
+  METHOD zif_abapgit_code_inspector~is_successful.
+  ENDMETHOD.
+  METHOD zif_abapgit_code_inspector~validate_check_variant.
+  ENDMETHOD.
+  METHOD zif_abapgit_code_inspector~list_global_variants.
+  ENDMETHOD.
+ENDCLASS.
+
 CLASS ltcl_selection DEFINITION FINAL FOR TESTING
   DURATION SHORT
   RISK LEVEL HARMLESS.
@@ -1128,8 +1172,25 @@ CLASS ltcl_selection DEFINITION FINAL FOR TESTING
     DATA mi_previous_settings TYPE REF TO zif_abapgit_persist_settings.
     DATA mo_fixture TYPE REF TO lcl_selection_patch.
     DATA mo_patch TYPE REF TO zcl_abapgit_gui_page_patch.
+    DATA mo_repo TYPE REF TO lcl_continue_repo.
+    DATA mo_inspector TYPE REF TO lcl_inspector.
     METHODS setup RAISING cx_static_check.
     METHODS teardown.
+    METHODS inspection_passed FOR TESTING RAISING cx_static_check.
+    METHODS inspection_with_findings FOR TESTING RAISING cx_static_check.
+    METHODS inspection_blocks_commit FOR TESTING RAISING cx_static_check.
+    METHODS inspection_fails FOR TESTING RAISING cx_static_check.
+    METHODS inspection_after_refresh FOR TESTING RAISING cx_static_check.
+    METHODS inspection_other_variant FOR TESTING RAISING cx_static_check.
+    METHODS inspection_rerun_after_change FOR TESTING RAISING cx_static_check.
+    METHODS inspection_rerun_fails FOR TESTING RAISING cx_static_check.
+    METHODS no_inspection_without_ticks FOR TESTING RAISING cx_static_check.
+    METHODS commit_only_on_branch FOR TESTING RAISING cx_static_check.
+    METHODS binary_file FOR TESTING RAISING cx_static_check.
+    METHODS binary_file_deleted FOR TESTING RAISING cx_static_check.
+    METHODS binary_file_kept_or_dropped FOR TESTING RAISING cx_static_check.
+    METHODS whole_file_is_refused FOR TESTING RAISING cx_static_check.
+    METHODS changed_in_remote_too FOR TESTING RAISING cx_static_check.
     METHODS only_latest_ticks_are_staged FOR TESTING RAISING cx_static_check.
     METHODS nothing_ticked FOR TESTING RAISING cx_static_check.
     METHODS all_ticked_stages_local_file FOR TESTING RAISING cx_static_check.
@@ -1139,7 +1200,7 @@ CLASS ltcl_selection DEFINITION FINAL FOR TESTING
     METHODS similar_filenames FOR TESTING RAISING cx_static_check.
     METHODS remote_only_is_refused FOR TESTING RAISING cx_static_check.
     METHODS remote_only_has_no_checkbox FOR TESTING RAISING cx_static_check.
-    METHODS empty_file_has_no_checkbox FOR TESTING RAISING cx_static_check.
+    METHODS empty_file FOR TESTING RAISING cx_static_check.
     METHODS view_option_keeps_ticks FOR TESTING RAISING cx_static_check.
     METHODS ignore_option_is_review_only FOR TESTING RAISING cx_static_check.
     METHODS refresh_drops_changed_line FOR TESTING RAISING cx_static_check.
@@ -1158,10 +1219,30 @@ CLASS ltcl_selection DEFINITION FINAL FOR TESTING
         zcx_abapgit_exception.
     METHODS send
       IMPORTING
-        iv_action   TYPE string
-        iv_selected TYPE string OPTIONAL
+        iv_action         TYPE string
+        iv_selected       TYPE string OPTIONAL
+      RETURNING
+        VALUE(rs_handled) TYPE zif_abapgit_gui_event_handler=>ty_handling_result
       RAISING
         zcx_abapgit_exception.
+    METHODS select_and_commit
+      RETURNING
+        VALUE(rs_handled) TYPE zif_abapgit_gui_event_handler=>ty_handling_result
+      RAISING
+        zcx_abapgit_exception.
+    METHODS press
+      IMPORTING
+        ii_page           TYPE REF TO zif_abapgit_gui_renderable
+        iv_action         TYPE string
+      RETURNING
+        VALUE(rs_handled) TYPE zif_abapgit_gui_event_handler=>ty_handling_result
+      RAISING
+        zcx_abapgit_exception.
+    METHODS get_page_class
+      IMPORTING
+        ii_page        TYPE REF TO zif_abapgit_gui_renderable
+      RETURNING
+        VALUE(rv_name) TYPE string.
     METHODS get_stage
       RETURNING
         VALUE(rt_stage) TYPE zif_abapgit_definitions=>ty_stage_tt
@@ -1202,7 +1283,12 @@ CLASS ltcl_selection IMPLEMENTATION.
     CREATE OBJECT lo_srv->mi_repo TYPE lcl_continue_repo
       EXPORTING
         is_data = ls_repo.
+    mo_repo ?= lo_srv->mi_repo.
     zcl_abapgit_repo_srv=>inject_instance( lo_srv ).
+    CREATE OBJECT mo_inspector.
+    zcl_abapgit_code_inspector=>set_code_inspector(
+      iv_package        = ls_repo-package
+      ii_code_inspector = mo_inspector ).
 
     " In SAP, the constructor uses the files of lcl_continue_repo, load( ) replaces them
     ls_file-path = '/'.
@@ -1228,6 +1314,10 @@ CLASS ltcl_selection IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD teardown.
+    DATA li_inspector TYPE REF TO zif_abapgit_code_inspector.
+    zcl_abapgit_code_inspector=>set_code_inspector(
+      iv_package        = '$TMP'
+      ii_code_inspector = li_inspector ).
     zcl_abapgit_repo_srv=>inject_instance( mi_previous_srv ).
     zcl_abapgit_persist_injector=>set_current_user( mi_previous_user ).
     zcl_abapgit_persist_injector=>set_settings( mi_previous_settings ).
@@ -1244,9 +1334,383 @@ CLASS ltcl_selection IMPLEMENTATION.
 
     lv_postdata = |selected={ iv_selected }|.
     APPEND lv_postdata TO lt_postdata.
-    mo_patch->zif_abapgit_gui_event_handler~on_event( zcl_abapgit_gui_event=>new(
+    rs_handled = mo_patch->zif_abapgit_gui_event_handler~on_event( zcl_abapgit_gui_event=>new(
       iv_action   = iv_action
       it_postdata = lt_postdata ) ).
+
+  ENDMETHOD.
+
+  METHOD select_and_commit.
+
+    rs_handled = send( iv_action   = 'patch_commit'
+                       iv_selected = mo_fixture->get_line_id( iv_filename = 'b.abap'
+                                                              iv_line     = 'b new' ) ).
+
+  ENDMETHOD.
+
+  METHOD press.
+
+    DATA lo_page TYPE REF TO zcl_abapgit_gui_page_hoc.
+    DATA li_handler TYPE REF TO zif_abapgit_gui_event_handler.
+
+    lo_page ?= ii_page.
+    li_handler ?= lo_page->get_child( ).
+    rs_handled = li_handler->on_event( zcl_abapgit_gui_event=>new( iv_action = iv_action ) ).
+
+  ENDMETHOD.
+
+  METHOD get_page_class.
+
+    DATA lo_page TYPE REF TO zcl_abapgit_gui_page_hoc.
+
+    lo_page ?= ii_page.
+    rv_name = cl_abap_classdescr=>describe_by_object_ref( lo_page->get_child( ) )->get_relative_name( ).
+
+  ENDMETHOD.
+
+  METHOD inspection_passed.
+
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+
+    mo_repo->set_inspection( 'VARIANT' ).
+    ls_handled = select_and_commit( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-re_render ).
+    cl_abap_unit_assert=>assert_bound( mo_patch->mo_commit_form ).
+
+    " Cancelled and pressed again, the result is still valid
+    select_and_commit( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_inspector->mv_runs
+      exp = 1 ).
+
+  ENDMETHOD.
+
+  METHOD inspection_with_findings.
+
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+    DATA li_findings TYPE REF TO zif_abapgit_gui_renderable.
+
+    mo_repo->set_inspection( 'VARIANT' ).
+    mo_inspector->mv_kind = 'W'.
+    ls_handled = select_and_commit( ).
+    li_findings = ls_handled-page.
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-new_page ).
+    cl_abap_unit_assert=>assert_not_bound( mo_patch->mo_commit_form ).
+
+    " Back and pressed again: the same findings
+    ls_handled = select_and_commit( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-page
+      exp = li_findings ).
+
+    ls_handled = press( ii_page   = li_findings
+                        iv_action = 'commit' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-go_back ).
+    cl_abap_unit_assert=>assert_bound( mo_patch->mo_commit_form ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( get_stage( ) )
+      exp = 1 ).
+
+    " The user has accepted the findings
+    ls_handled = select_and_commit( ).
+    cl_abap_unit_assert=>assert_not_bound( ls_handled-page ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_inspector->mv_runs
+      exp = 1 ).
+
+  ENDMETHOD.
+
+  METHOD inspection_blocks_commit.
+
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+
+    mo_repo->set_inspection( iv_variant      = 'VARIANT'
+                             iv_block_commit = abap_true ).
+    mo_inspector->mv_kind = 'E'.
+    ls_handled = select_and_commit( ).
+    ls_handled = press( ii_page   = ls_handled-page
+                        iv_action = 'commit' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-no_more_act ).
+    cl_abap_unit_assert=>assert_not_bound( mo_patch->mo_commit_form ).
+
+  ENDMETHOD.
+
+  METHOD inspection_fails.
+
+    DATA lx_error TYPE REF TO zcx_abapgit_exception.
+
+    mo_repo->set_inspection( 'VARIANT' ).
+    mo_inspector->mv_fail = abap_true.
+    DO 2 TIMES.
+      TRY.
+          select_and_commit( ).
+          cl_abap_unit_assert=>fail( ).
+        CATCH zcx_abapgit_exception INTO lx_error.
+          cl_abap_unit_assert=>assert_equals(
+            act = lx_error->get_text( )
+            exp = 'Test inspection failure' ).
+      ENDTRY.
+    ENDDO.
+    cl_abap_unit_assert=>assert_not_bound( mo_patch->mo_commit_form ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_inspector->mv_runs
+      exp = 2 ).
+
+  ENDMETHOD.
+
+  METHOD inspection_after_refresh.
+
+    mo_repo->set_inspection( 'VARIANT' ).
+    select_and_commit( ).
+    send( 'refresh_local' ).
+    select_and_commit( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_inspector->mv_runs
+      exp = 2 ).
+
+  ENDMETHOD.
+
+  METHOD inspection_other_variant.
+
+    mo_repo->set_inspection( 'VARIANT' ).
+    select_and_commit( ).
+    mo_repo->set_inspection( 'OTHER' ).
+    select_and_commit( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_inspector->mv_runs
+      exp = 2 ).
+
+  ENDMETHOD.
+
+  METHOD inspection_rerun_after_change.
+
+    " The user corrects the finding in another session, then inspects again
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+
+    mo_repo->set_inspection( 'VARIANT' ).
+    mo_inspector->mv_kind = 'E'.
+    ls_handled = select_and_commit( ).
+    mo_inspector->mv_kind = ''.
+    mo_fixture->set_file(
+      iv_filename = 'b.abap'
+      iv_local    = utf8( |b corrected\n| )
+      iv_remote   = utf8( |b old\n| )
+      iv_lstate   = zif_abapgit_definitions=>c_state-modified ).
+    press( ii_page   = ls_handled-page
+           iv_action = 'rerun' ).
+
+    assert_nothing_selected( ).
+
+  ENDMETHOD.
+
+  METHOD inspection_rerun_fails.
+
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+    DATA li_findings TYPE REF TO zif_abapgit_gui_renderable.
+
+    mo_repo->set_inspection( 'VARIANT' ).
+    mo_inspector->mv_kind = 'W'.
+    ls_handled = select_and_commit( ).
+    li_findings = ls_handled-page.
+    mo_inspector->mv_fail = abap_true.
+    TRY.
+        press( ii_page   = li_findings
+               iv_action = 'rerun' ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
+
+    " The earlier warnings do not count any more
+    ls_handled = press( ii_page   = li_findings
+                        iv_action = 'commit' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-no_more_act ).
+    cl_abap_unit_assert=>assert_not_bound( mo_patch->mo_commit_form ).
+
+  ENDMETHOD.
+
+  METHOD no_inspection_without_ticks.
+
+    mo_repo->set_inspection( 'VARIANT' ).
+    TRY.
+        send( 'patch_commit' ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
+    cl_abap_unit_assert=>assert_initial( mo_inspector->mv_runs ).
+
+  ENDMETHOD.
+
+  METHOD commit_only_on_branch.
+
+    cl_abap_unit_assert=>assert_equals(
+      act = get_page_class( zcl_abapgit_gui_page_diff=>create( '1' ) )
+      exp = 'ZCL_ABAPGIT_GUI_PAGE_PATCH' ).
+
+    mo_repo->set_branch( 'refs/tags/v1.0.0' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = get_page_class( zcl_abapgit_gui_page_diff=>create( '1' ) )
+      exp = 'ZCL_ABAPGIT_GUI_PAGE_DIFF' ).
+
+  ENDMETHOD.
+
+  METHOD binary_file.
+
+    DATA lt_stage TYPE zif_abapgit_definitions=>ty_stage_tt.
+    DATA ls_stage LIKE LINE OF lt_stage.
+    DATA ls_file TYPE zif_abapgit_gui_diff=>ty_file_diff.
+
+    mo_fixture->set_file(
+      iv_filename = 'b.bin'
+      iv_local    = '0001020304'
+      iv_remote   = '0001020305'
+      iv_lstate   = zif_abapgit_definitions=>c_state-modified ).
+    mo_fixture->load( ).
+    ls_file = mo_fixture->get_file( 'b.bin' ).
+    send( iv_action   = 'patch_commit'
+          iv_selected = |patch_whole_{ ls_file-id }| ).
+
+    lt_stage = get_stage( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( lt_stage )
+      exp = 1 ).
+    READ TABLE lt_stage INTO ls_stage INDEX 1.
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_stage-method
+      exp = zif_abapgit_definitions=>c_method-add ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_stage-file-data
+      exp = ls_file-local_data ).
+
+    " Not ticked any more
+    TRY.
+        send( 'patch_commit' ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
+
+  ENDMETHOD.
+
+  METHOD binary_file_deleted.
+
+    DATA lt_stage TYPE zif_abapgit_definitions=>ty_stage_tt.
+    DATA ls_stage LIKE LINE OF lt_stage.
+    DATA ls_file TYPE zif_abapgit_gui_diff=>ty_file_diff.
+
+    mo_fixture->set_file(
+      iv_filename = 'b.bin'
+      iv_remote   = '0001020305'
+      iv_lstate   = zif_abapgit_definitions=>c_state-deleted ).
+    mo_fixture->load( ).
+    ls_file = mo_fixture->get_file( 'b.bin' ).
+    send( iv_action   = 'patch_commit'
+          iv_selected = |patch_whole_{ ls_file-id }| ).
+
+    lt_stage = get_stage( ).
+    READ TABLE lt_stage INTO ls_stage INDEX 1.
+    cl_abap_unit_assert=>assert_subrc( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_stage-method
+      exp = zif_abapgit_definitions=>c_method-rm ).
+
+  ENDMETHOD.
+
+  METHOD binary_file_kept_or_dropped.
+
+    DATA ls_file TYPE zif_abapgit_gui_diff=>ty_file_diff.
+    DATA lv_selected TYPE string.
+
+    mo_fixture->set_file(
+      iv_filename = 'b.bin'
+      iv_local    = '0001020304'
+      iv_remote   = '0001020305'
+      iv_lstate   = zif_abapgit_definitions=>c_state-modified ).
+    mo_fixture->load( ).
+    ls_file = mo_fixture->get_file( 'b.bin' ).
+    lv_selected = |patch_whole_{ ls_file-id }|.
+    send( iv_action   = 'toggle_hidden_chars'
+          iv_selected = lv_selected ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( get_stage( ) )
+      exp = 1 ).
+
+    " Without checkboxes in between
+    send( iv_action   = 'toggle_ignore_case'
+          iv_selected = lv_selected ).
+    send( 'toggle_ignore_case' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( get_stage( ) )
+      exp = 1 ).
+
+    mo_fixture->set_file(
+      iv_filename = 'b.bin'
+      iv_local    = '0001020306'
+      iv_remote   = '0001020305'
+      iv_lstate   = zif_abapgit_definitions=>c_state-modified ).
+    send( iv_action   = 'refresh_local'
+          iv_selected = lv_selected ).
+    assert_nothing_selected( ).
+
+  ENDMETHOD.
+
+  METHOD whole_file_is_refused.
+
+    DATA ls_file TYPE zif_abapgit_gui_diff=>ty_file_diff.
+    DATA lt_filenames TYPE string_table.
+    DATA lv_filename LIKE LINE OF lt_filenames.
+
+    " Changed only in the remote, or with lines to select
+    mo_fixture->set_file(
+      iv_filename = 'b.bin'
+      iv_local    = '0001020304'
+      iv_remote   = '0001020305'
+      iv_rstate   = zif_abapgit_definitions=>c_state-modified ).
+    mo_fixture->load( ).
+    APPEND 'b.bin' TO lt_filenames.
+    APPEND 'b.abap' TO lt_filenames.
+
+    LOOP AT lt_filenames INTO lv_filename.
+      ls_file = mo_fixture->get_file( lv_filename ).
+      TRY.
+          send( iv_action   = 'patch_commit'
+                iv_selected = |patch_whole_{ ls_file-id }| ).
+          cl_abap_unit_assert=>fail( lv_filename ).
+        CATCH zcx_abapgit_exception ##NO_HANDLER.
+      ENDTRY.
+    ENDLOOP.
+
+  ENDMETHOD.
+
+  METHOD changed_in_remote_too.
+
+    " The commit form warns based on this state
+    DATA lt_stage TYPE zif_abapgit_definitions=>ty_stage_tt.
+    DATA ls_stage LIKE LINE OF lt_stage.
+
+    mo_fixture->set_file(
+      iv_filename = 'b.abap'
+      iv_local    = utf8( |b new\n| )
+      iv_remote   = utf8( |b other\n| )
+      iv_lstate   = zif_abapgit_definitions=>c_state-modified
+      iv_rstate   = zif_abapgit_definitions=>c_state-modified ).
+    mo_fixture->load( ).
+    select_and_commit( ).
+
+    lt_stage = get_stage( ).
+    READ TABLE lt_stage INTO ls_stage INDEX 1.
+    cl_abap_unit_assert=>assert_subrc( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_stage-status-rstate
+      exp = zif_abapgit_definitions=>c_state-modified ).
 
   ENDMETHOD.
 
@@ -1490,7 +1954,11 @@ CLASS ltcl_selection IMPLEMENTATION.
 
   ENDMETHOD.
 
-  METHOD empty_file_has_no_checkbox.
+  METHOD empty_file.
+
+    DATA lt_stage TYPE zif_abapgit_definitions=>ty_stage_tt.
+    DATA ls_stage LIKE LINE OF lt_stage.
+    DATA ls_file TYPE zif_abapgit_gui_diff=>ty_file_diff.
 
     mo_fixture->set_file(
       iv_filename = 'b.abap'
@@ -1500,7 +1968,18 @@ CLASS ltcl_selection IMPLEMENTATION.
 
     cl_abap_unit_assert=>assert_equals(
       act = has_file_checkbox( 'b.abap' )
-      exp = abap_false ).
+      exp = abap_true ).
+
+    ls_file = mo_fixture->get_file( 'b.abap' ).
+    send( iv_action   = 'patch_commit'
+          iv_selected = |patch_whole_{ ls_file-id }| ).
+    lt_stage = get_stage( ).
+    READ TABLE lt_stage INTO ls_stage INDEX 1.
+    cl_abap_unit_assert=>assert_subrc( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_stage-method
+      exp = zif_abapgit_definitions=>c_method-add ).
+    cl_abap_unit_assert=>assert_initial( ls_stage-file-data ).
 
   ENDMETHOD.
 

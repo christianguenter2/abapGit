@@ -174,9 +174,6 @@ CLASS zcl_abapgit_gui_page_repo_view DEFINITION
     METHODS build_stage_dropdown
       RETURNING
         VALUE(ro_stage_dropdown) TYPE REF TO zcl_abapgit_html_toolbar .
-    METHODS build_patch_dropdown
-      RETURNING
-        VALUE(ro_patch_dropdown) TYPE REF TO zcl_abapgit_html_toolbar .
     METHODS build_diff_dropdown
       RETURNING
         VALUE(ro_diff_dropdown) TYPE REF TO zcl_abapgit_html_toolbar .
@@ -480,9 +477,6 @@ CLASS zcl_abapgit_gui_page_repo_view IMPLEMENTATION.
                        iv_opt = zif_abapgit_html=>c_html_opt-strong ).
 
       IF mo_repo_aggregated_state->is_unchanged( ) = abap_false. " Any changes
-        ro_toolbar->add( iv_txt = 'Patch'
-                         io_sub = build_patch_dropdown( )
-                         iv_opt = zif_abapgit_html=>c_html_opt-strong ).
         ro_toolbar->add( iv_txt = 'Diff'
                          io_sub = build_diff_dropdown( )
                          iv_opt = zif_abapgit_html=>c_html_opt-strong ).
@@ -600,19 +594,6 @@ CLASS zcl_abapgit_gui_page_repo_view IMPLEMENTATION.
                             iv_act   = |{ zif_abapgit_definitions=>c_action-go_stage_me }?key={ mv_key }| ).
     ro_stage_dropdown->add( iv_txt = 'By Transport'
                             iv_act = |{ zif_abapgit_definitions=>c_action-go_stage_transport }?key={ mv_key }| ).
-
-  ENDMETHOD.
-
-
-  METHOD build_patch_dropdown.
-
-    CREATE OBJECT ro_patch_dropdown.
-
-    ro_patch_dropdown->add( iv_txt = 'All Changes'
-                            iv_act = |{ zif_abapgit_definitions=>c_action-go_patch }?key={ mv_key }| ).
-    ro_patch_dropdown->add( iv_txt   = 'My Changes'
-                            iv_title = 'Patch only the objects you changed'
-                            iv_act   = |{ zif_abapgit_definitions=>c_action-go_patch_me }?key={ mv_key }| ).
 
   ENDMETHOD.
 
@@ -1330,13 +1311,8 @@ CLASS zcl_abapgit_gui_page_repo_view IMPLEMENTATION.
     ls_hotkey_action-hotkey = |p|.
     INSERT ls_hotkey_action INTO TABLE rt_hotkey_actions.
 
-    ls_hotkey_action-description = |Patch|.
-    ls_hotkey_action-action = zif_abapgit_definitions=>c_action-go_patch.
-    ls_hotkey_action-hotkey = |a|.
-    INSERT ls_hotkey_action INTO TABLE rt_hotkey_actions.
-
-    ls_hotkey_action-description = |Patch My Changes|.
-    ls_hotkey_action-action = zif_abapgit_definitions=>c_action-go_patch_me.
+    ls_hotkey_action-description = |Diff My Changes|.
+    ls_hotkey_action-action = zif_abapgit_definitions=>c_action-go_repo_diff_me.
     ls_hotkey_action-hotkey = |m|.
     INSERT ls_hotkey_action INTO TABLE rt_hotkey_actions.
 

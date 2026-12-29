@@ -138,8 +138,12 @@ CLASS zcl_abapgit_gui_page_diff_base DEFINITION
         ignore_indent   TYPE abap_bool,
         ignore_comments TYPE abap_bool,
         ignore_case     TYPE abap_bool,
-      END OF ty_view.
-    DATA mt_delayed_lines TYPE zif_abapgit_definitions=>ty_diffs_tt .
+      END OF ty_view,
+      BEGIN OF ty_delayed_line,
+        index TYPE sy-tabix,
+        line  TYPE zif_abapgit_definitions=>ty_diff,
+      END OF ty_delayed_line.
+    DATA mt_delayed_lines TYPE STANDARD TABLE OF ty_delayed_line WITH DEFAULT KEY.
     DATA mv_repo_key TYPE zif_abapgit_persistence=>ty_repo-key .
     " Tells the frontend that it is still the same page, see DiffHelper in JS
     DATA mv_page_id TYPE string.
@@ -192,6 +196,8 @@ CLASS zcl_abapgit_gui_page_diff_base DEFINITION
       RETURNING
         VALUE(ri_html) TYPE REF TO zif_abapgit_html .
     METHODS render_line_no_diffs
+      IMPORTING
+        !is_diff       TYPE zif_abapgit_gui_diff=>ty_file_diff
       RETURNING
         VALUE(ri_html) TYPE REF TO zif_abapgit_html
       RAISING
@@ -208,9 +214,21 @@ CLASS zcl_abapgit_gui_page_diff_base DEFINITION
         zcx_abapgit_exception .
     METHODS render_line_unified
       IMPORTING
+        !is_diff       TYPE zif_abapgit_gui_diff=>ty_file_diff
         !is_diff_line  TYPE zif_abapgit_definitions=>ty_diff OPTIONAL
+        !iv_index      TYPE sy-tabix OPTIONAL
       RETURNING
-        VALUE(ri_html) TYPE REF TO zif_abapgit_html .
+        VALUE(ri_html) TYPE REF TO zif_abapgit_html
+      RAISING
+        zcx_abapgit_exception .
+    METHODS render_row_begin_unified
+      IMPORTING
+        !ii_html      TYPE REF TO zif_abapgit_html
+        !is_diff      TYPE zif_abapgit_gui_diff=>ty_file_diff
+        !is_diff_line TYPE zif_abapgit_definitions=>ty_diff OPTIONAL
+        !iv_index     TYPE sy-tabix OPTIONAL
+      RAISING
+        zcx_abapgit_exception .
     CLASS-METHODS is_binary
       IMPORTING
         !iv_d1        TYPE xstring
@@ -899,6 +917,9 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
     ENDIF.
 
     IF mv_unified = abap_true.
+      IF mi_extra IS BOUND.
+        ri_html->add( '<th class="num"></th>' ).
+      ENDIF.
       ri_html->add( '<th class="num"></th>' ).
       ri_html->add( '<th class="mark"></th>' ).
       ri_html->add( |<th>@@ { is_diff_line-new_num } @@ { lv_beacon }</th>| ).
@@ -942,9 +963,14 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
       ri_html->add( render_lines( is_diff ) ).
       ri_html->add( '</table>' ).
     ELSE.
-      ri_html->add( '<div class="diff_content paddings center grey">' ).
+      ri_html->add( |<div class="diff_content{ lv_display } paddings center grey">| ).
       ri_html->add( 'The content seems to be binary.' ).
       ri_html->add( 'Cannot display as diff.' ).
+      IF mi_extra IS BOUND.
+        mi_extra->render_binary(
+          ii_html = ri_html
+          is_diff = is_diff ).
+      ENDIF.
     ENDIF.
     ri_html->add( '</div>' ).
 
@@ -1020,6 +1046,11 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
       iv_lstate = is_diff-lstate
       iv_rstate = is_diff-rstate ) ).
 
+    IF is_diff-fstate = c_fstate-both AND mv_unified = abap_true.
+      ri_html->add( '<span class="attention pad-sides">Attention: Unified mode'
+        && ' highlighting for MM assumes local file is newer ! </span>' ).
+    ENDIF.
+
     IF mi_extra IS BOUND.
       mi_extra->render_diff_head_after_state(
         ii_html = ri_html
@@ -1040,11 +1071,6 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
 
   METHOD render_diff_head_after_state.
-
-    IF is_diff-fstate = c_fstate-both AND mv_unified = abap_true.
-      ii_html->add( '<span class="attention pad-sides">Attention: Unified mode'
-        && ' highlighting for MM assumes local file is newer ! </span>' ).
-    ENDIF.
 
     IF is_diff-obj_type IS NOT INITIAL
         AND is_diff-obj_name IS NOT INITIAL
@@ -1078,7 +1104,7 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
     lt_diffs = is_diff-o_diff->get( ).
 
     IF has_diffs( lt_diffs ) = abap_false.
-      ri_html->add( render_line_no_diffs( ) ).
+      ri_html->add( render_line_no_diffs( is_diff ) ).
       RETURN.
     ENDIF.
 
@@ -1123,7 +1149,9 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
       CONDENSE <ls_diff>-old_num.
 
       IF mv_unified = abap_true.
-        ri_html->add( render_line_unified( is_diff_line = <ls_diff> ) ).
+        ri_html->add( render_line_unified( is_diff      = is_diff
+                                           is_diff_line = <ls_diff>
+                                           iv_index     = lv_tabix ) ).
       ELSE.
         ri_html->add( render_line_split( is_diff_line = <ls_diff>
                                          iv_file_id   = is_diff-id
@@ -1134,7 +1162,7 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
     ENDLOOP.
 
     IF mv_unified = abap_true.
-      ri_html->add( render_line_unified( ) ). " Release delayed lines
+      ri_html->add( render_line_unified( is_diff ) ). " Release delayed lines
     ENDIF.
 
   ENDMETHOD.
@@ -1148,7 +1176,8 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
     IF mv_unified = abap_true.
       ls_diff_line-old = 'No diffs found'.
-      ri_html->add( render_line_unified( is_diff_line = ls_diff_line ) ).
+      ri_html->add( render_line_unified( is_diff      = is_diff
+                                         is_diff_line = ls_diff_line ) ).
     ELSE.
       ls_diff_line-new = 'No diffs found'.
       ri_html->add( render_line_split( is_diff_line = ls_diff_line
@@ -1206,14 +1235,12 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
     ri_html->add( '<tr class="diff_line">' ).
 
     IF mi_extra IS BOUND.
-      mi_extra->render_line_split_row(
+      mi_extra->render_line_begin_of_row(
         ii_html      = ri_html
         iv_file_id   = iv_file_id
         is_diff_line = is_diff_line
         iv_index     = iv_index
-        iv_fstate    = iv_fstate
-        iv_old       = lv_old
-        iv_new       = lv_new ).
+        iv_fstate    = iv_fstate ).
     ENDIF.
 
     render_line_split_row(
@@ -1242,7 +1269,10 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
   METHOD render_line_unified.
 
-    FIELD-SYMBOLS <ls_diff_line> LIKE LINE OF mt_delayed_lines.
+    DATA ls_delayed LIKE LINE OF mt_delayed_lines.
+    DATA lv_colspan TYPE i VALUE 4.
+
+    FIELD-SYMBOLS <ls_delayed> LIKE LINE OF mt_delayed_lines.
 
     CREATE OBJECT ri_html TYPE zcl_abapgit_html.
 
@@ -1250,30 +1280,51 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
     " Release delayed subsequent update lines
     IF is_diff_line-result <> zif_abapgit_definitions=>c_diff-update.
-      LOOP AT mt_delayed_lines ASSIGNING <ls_diff_line>.
+      LOOP AT mt_delayed_lines ASSIGNING <ls_delayed>.
         ri_html->add( '<tr class="diff_line">' ).
-        ri_html->add( |<td class="num diff_others" data-num="{ <ls_diff_line>-old_num }"></td>|
+        render_row_begin_unified( " The new line has the checkbox of this change
+          ii_html = ri_html
+          is_diff = is_diff ).
+        ri_html->add( |<td class="num diff_others" data-num="{ <ls_delayed>-line-old_num }"></td>|
                    && |<td class="num diff_others" data-num=""></td>|
                    && |<td class="mark diff_others">-</td>|
-                   && |<td class="code diff_del diff_unified old">{ <ls_diff_line>-old }</td>| ).
+                   && |<td class="code diff_del diff_unified old">{ <ls_delayed>-line-old }</td>| ).
         ri_html->add( '</tr>' ).
       ENDLOOP.
-      LOOP AT mt_delayed_lines ASSIGNING <ls_diff_line>.
+      LOOP AT mt_delayed_lines ASSIGNING <ls_delayed>.
         ri_html->add( '<tr class="diff_line">' ).
+        render_row_begin_unified(
+          ii_html      = ri_html
+          is_diff      = is_diff
+          is_diff_line = <ls_delayed>-line
+          iv_index     = <ls_delayed>-index ).
         ri_html->add( |<td class="num diff_others" data-num=""></td>|
-                   && |<td class="num diff_others" data-num="{ <ls_diff_line>-new_num }"></td>|
+                   && |<td class="num diff_others" data-num="{ <ls_delayed>-line-new_num }"></td>|
                    && |<td class="mark diff_others">+</td>|
-                   && |<td class="code diff_ins diff_unified new">{ <ls_diff_line>-new }</td>| ).
+                   && |<td class="code diff_ins diff_unified new">{ <ls_delayed>-line-new }</td>| ).
         ri_html->add( '</tr>' ).
       ENDLOOP.
       CLEAR mt_delayed_lines.
     ENDIF.
 
     ri_html->add( '<tr class="diff_line">' ).
+    IF is_diff_line-result <> zif_abapgit_definitions=>c_diff-update.
+      render_row_begin_unified(
+        ii_html      = ri_html
+        is_diff      = is_diff
+        is_diff_line = is_diff_line
+        iv_index     = iv_index ).
+    ENDIF.
     CASE is_diff_line-result.
       WHEN zif_abapgit_definitions=>c_diff-update.
-        ri_html->add( |<td class="num diff_others" colspan="4"></td>| ).
-        APPEND is_diff_line TO mt_delayed_lines. " Delay output of subsequent updates
+        IF mi_extra IS BOUND.
+          lv_colspan = 5.
+        ENDIF.
+        ri_html->add( |<td class="num diff_others" colspan="{ lv_colspan }"></td>| ).
+        " Delay output of subsequent updates
+        ls_delayed-index = iv_index.
+        ls_delayed-line  = is_diff_line.
+        APPEND ls_delayed TO mt_delayed_lines.
       WHEN zif_abapgit_definitions=>c_diff-insert.
         ri_html->add( |<td class="num diff_others" data-num=""></td>|
                    && |<td class="num diff_others" data-num="{ is_diff_line-new_num }"></td>|
@@ -1291,6 +1342,20 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
                    && |<td class="code diff_unified">{ is_diff_line-old }</td>| ).
     ENDCASE.
     ri_html->add( '</tr>' ).
+
+  ENDMETHOD.
+
+
+  METHOD render_row_begin_unified.
+
+    IF mi_extra IS BOUND.
+      mi_extra->render_line_begin_of_row(
+        ii_html      = ii_html
+        iv_file_id   = is_diff-id
+        is_diff_line = is_diff_line
+        iv_index     = iv_index
+        iv_fstate    = is_diff-fstate ).
+    ENDIF.
 
   ENDMETHOD.
 
@@ -1330,20 +1395,17 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
     ri_html->add( '<thead class="header">' ).
     ri_html->add( '<tr>' ).
 
+    IF mi_extra IS BOUND.
+      " Extra interface for rendering the table head
+      mi_extra->render_table_head_begin_of_row(
+        is_diff = is_diff
+        ii_html = ri_html ).
+    ENDIF.
+
     IF mv_unified = abap_true.
-
       render_table_head_unified( ri_html ).
-
     ELSE.
-      IF mi_extra IS BOUND.
-        " Extra interface for rendering the table head
-        mi_extra->render_table_head_non_unified(
-          is_diff = is_diff
-          ii_html = ri_html ).
-      ENDIF.
-
       render_table_head_non_unified( ri_html ).
-
     ENDIF.
 
     ri_html->add( '</tr>' ).

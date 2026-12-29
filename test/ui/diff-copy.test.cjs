@@ -10,7 +10,7 @@ function node(tagName, classes = []) {
 function page(side = 'diff_left', patch = false) {
   const table = node('TABLE'), tbody = node('TBODY'), row = node('TR');
   const cell = node('TD', [side]), text = { nodeType: 3, parentNode: cell, parentElement: cell };
-  cell.cellIndex = side === 'diff_unified' ? 3 : (side === 'diff_left' ? 2 : 5) + (patch ? 1 : 0);
+  cell.cellIndex = { diff_unified: 3, diff_left: 2, diff_right: 5 }[side] + (patch ? 1 : 0);
   tbody.parentElement = table; row.parentElement = tbody; cell.parentElement = row;
   row.cells = [node('TD', patch ? ['patch'] : [])];
   const fragment = { textContent: 'selected code', querySelectorAll() { return []; } };
@@ -28,7 +28,7 @@ function page(side = 'diff_left', patch = false) {
 }
 
 for (const [side, patch, index] of [['diff_left', false, 2], ['diff_right', false, 5],
-  ['diff_left', true, 3], ['diff_right', true, 6], ['diff_unified', false, 3]]) {
+  ['diff_left', true, 3], ['diff_right', true, 6], ['diff_unified', false, 3], ['diff_unified', true, 4]]) {
   test(`valid ${side} selection (patch=${patch}) copies code`, () => {
     const p = page(side, patch);
     assert.equal(p.helper.selectedColumnIdx, index);
