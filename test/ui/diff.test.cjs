@@ -157,3 +157,29 @@ test("the diff page works without browser storage", () => {
   page.click();
   assert.equal(page.files[1].style.display, "none");
 });
+
+test("submitting right after scrolling keeps the latest scroll position", () => {
+  const storage = memoryStorage();
+  const first = renderedPage(storage);
+  first.html.scrollTop = 120;
+  first.click();
+  first.html.scrollTop = 300;
+  first.context.gHelper = first.helper;
+  first.context.submitSapeventForm = () => {};
+  new first.context.Patch().submitPatch("patch_commit");
+  assert.equal(renderedPage(storage).html.scrollTop, 300);
+});
+
+test("invalid saved filters and collapsed files are ignored", () => {
+  for (const invalid of [1, true, "x", {}, [null], [{}], [{ attr: 1, target: "xml" }]]) {
+    const storage = memoryStorage();
+    storage.setItem("diffPage", JSON.stringify({
+      pageId: "1", excludedFilters: invalid, collapsedByDefault: false, collapsedFiles: invalid, scrollTop: 50
+    }));
+    const page = renderedPage(storage);
+    const message = JSON.stringify(invalid);
+    assert.deepEqual(page.files.map(file => file.style.display), ["", ""], message);
+    assert.deepEqual(page.files.map(file => file.content.classList.contains("nodisplay")), [false, false], message);
+    assert.equal(page.html.scrollTop, 50, message);
+  }
+});
