@@ -1453,14 +1453,18 @@ DiffHelper.prototype.restoreState = function(state) {
   if (state.onlyMyChangesUser && this.checkFilter(state.onlyMyChangesUser, "Only my changes", true)) {
     this.onFilterOnlyMyChanges(state.onlyMyChangesUser, true);
   }
-  (state.excludedFilters || []).forEach(function(filter) {
+  var excludedFilters = Array.isArray(state.excludedFilters) ? state.excludedFilters : [];
+  var collapsedFiles  = Array.isArray(state.collapsedFiles) ? state.collapsedFiles : [];
+
+  excludedFilters.forEach(function(filter) {
+    if (!filter || typeof filter.attr !== "string" || typeof filter.target !== "string") return;
     if (this.checkFilter(filter.attr, filter.target, false)) this.applyFilter(filter.attr, filter.target, false);
   }.bind(this));
 
   // Not after "Hide Diffs" has collapsed or expanded all files
   if (state.collapsedByDefault === this.collapsedByDefault) {
     this.iterateDiffList(function(div) {
-      var hide = (state.collapsedFiles || []).indexOf(div.getAttribute("data-file")) >= 0;
+      var hide = collapsedFiles.indexOf(div.getAttribute("data-file")) >= 0;
       var icon = div.querySelector(".diff_head .icon");
       if (icon && hide !== this.isCollapsed(div)) onDiffCollapse({ target: icon });
     });
@@ -2685,6 +2689,8 @@ Patch.prototype.registerPatchActions = function() {
 
 // Sends all ticked lines. The server replaces its selection with them.
 Patch.prototype.submitPatch = function(action) {
+  // The latest scroll position, DiffHelper saves it with a delay
+  if (window.gHelper && window.gHelper.saveState) window.gHelper.saveState();
   submitSapeventForm({ selected: this.collectSelectedLines() }, action, "post");
 };
 
