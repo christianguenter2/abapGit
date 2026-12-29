@@ -81,6 +81,8 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
     DATA ms_object TYPE zif_abapgit_definitions=>ty_item.
     DATA mt_files TYPE zif_abapgit_definitions=>ty_stage_tt.
     DATA ms_commit TYPE zif_abapgit_services_git=>ty_commit_fields.
+    " The commit of the remote the shown changes are based on
+    DATA mv_reviewed_head TYPE zif_abapgit_git_definitions=>ty_sha1.
     " Bound while the commit form is open
     DATA mo_commit_form TYPE REF TO zcl_abapgit_gui_page_commit.
     DATA mi_repo_online TYPE REF TO zif_abapgit_repo_online .
@@ -382,6 +384,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     mi_extra = me.
 
     mi_repo_online ?= mi_repo.
+    mv_reviewed_head = mi_repo_online->get_current_remote( ).
     mv_sci_result = iv_sci_result.
     ms_object = is_object.
     mt_files = it_files.
@@ -411,6 +414,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     calculate_diff(
       is_object = ms_object
       it_files  = mt_files ).
+    mv_reviewed_head = mi_repo_online->get_current_remote( ).
     rv_has_changes = boolc( mt_diff_files IS NOT INITIAL ).
 
     " The refreshed SAP objects need a fresh inspection before the next commit
@@ -571,6 +575,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
     ENDIF.
 
     super->refresh( iv_action ).
+    mv_reviewed_head = mi_repo_online->get_current_remote( ).
 
     IF is_review_only( ) = abap_true.
       mt_kept_selection = lt_diff_files_old.
@@ -784,6 +789,7 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
           ii_repo_online = mi_repo_online
           io_stage       = build_stage( )
           io_patch       = me
+          iv_head        = mv_reviewed_head
           is_commit      = ms_commit ).
 
         rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.

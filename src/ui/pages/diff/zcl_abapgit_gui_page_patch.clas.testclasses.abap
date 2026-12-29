@@ -629,7 +629,8 @@ CLASS ltcl_continue_patching IMPLEMENTATION.
     mo_form = zcl_abapgit_gui_page_commit=>create_embedded(
       ii_repo_online = mo_repo
       io_stage       = lo_stage
-      io_patch       = mo_patch ).
+      io_patch       = mo_patch
+      iv_head        = mo_repo->mv_head ).
   ENDMETHOD.
 
   METHOD teardown.
@@ -984,6 +985,7 @@ ENDCLASS.
 
 CLASS lcl_selection_patch DEFINITION FINAL INHERITING FROM zcl_abapgit_gui_page_patch.
   PUBLIC SECTION.
+    DATA mv_fail_read TYPE abap_bool.
     METHODS set_file
       IMPORTING
         iv_filename TYPE string
@@ -1075,6 +1077,9 @@ CLASS lcl_selection_patch IMPLEMENTATION.
   ENDMETHOD.
 
   METHOD get_files_and_status.
+    IF mv_fail_read = abap_true.
+      zcx_abapgit_exception=>raise( 'Test read failure' ).
+    ENDIF.
     et_local = mt_local.
     et_remote = mt_remote.
     et_status = mt_status.
@@ -1114,6 +1119,7 @@ CLASS ltcl_selection DEFINITION FINAL FOR TESTING
     METHODS view_option_keeps_ticks FOR TESTING RAISING cx_static_check.
     METHODS ignore_option_is_review_only FOR TESTING RAISING cx_static_check.
     METHODS refresh_drops_changed_line FOR TESTING RAISING cx_static_check.
+    METHODS failed_refresh_keeps_ticks FOR TESTING RAISING cx_static_check.
     METHODS becomes_binary FOR TESTING RAISING cx_static_check.
     METHODS becomes_deleted FOR TESTING RAISING cx_static_check.
     METHODS becomes_remote_only FOR TESTING RAISING cx_static_check.
@@ -1556,6 +1562,23 @@ CLASS ltcl_selection IMPLEMENTATION.
           iv_selected = lv_selected ).
 
     assert_nothing_selected( ).
+
+  ENDMETHOD.
+
+  METHOD failed_refresh_keeps_ticks.
+
+    mo_fixture->mv_fail_read = abap_true.
+    TRY.
+        send( iv_action   = 'refresh_all'
+              iv_selected = mo_fixture->get_line_id( iv_filename = 'b.abap'
+                                                     iv_line     = 'b new' ) ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
+
+    cl_abap_unit_assert=>assert_equals(
+      act = lines( get_stage( ) )
+      exp = 1 ).
 
   ENDMETHOD.
 

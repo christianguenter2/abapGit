@@ -20,11 +20,13 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
       RAISING
         zcx_abapgit_exception.
     "! The form alone, to be shown in a popup over the patch page
+    "! @parameter iv_head | Commit of the remote the changes were reviewed against
     CLASS-METHODS create_embedded
       IMPORTING
         !ii_repo_online TYPE REF TO zif_abapgit_repo_online
         !io_stage       TYPE REF TO zcl_abapgit_stage
         !io_patch       TYPE REF TO zcl_abapgit_gui_page_patch
+        !iv_head        TYPE zif_abapgit_git_definitions=>ty_sha1
         !is_commit      TYPE zif_abapgit_services_git=>ty_commit_fields OPTIONAL
       RETURNING
         VALUE(ro_form)  TYPE REF TO zcl_abapgit_gui_page_commit
@@ -35,6 +37,7 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
         !ii_repo_online TYPE REF TO zif_abapgit_repo_online
         !io_stage       TYPE REF TO zcl_abapgit_stage
         !io_patch       TYPE REF TO zcl_abapgit_gui_page_patch OPTIONAL
+        !iv_head        TYPE zif_abapgit_git_definitions=>ty_sha1 OPTIONAL
         !is_commit      TYPE zif_abapgit_services_git=>ty_commit_fields OPTIONAL
         !iv_sci_result  TYPE zif_abapgit_definitions=>ty_sci_result DEFAULT zif_abapgit_definitions=>c_sci_result-no_run
       RAISING
@@ -82,8 +85,8 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
     DATA mv_closed TYPE abap_bool.
     " The new branch this form has created. It is selected, a retry commits to it
     DATA mv_created_branch TYPE string.
-    " The commit the new branch starts from, it is the one that was reviewed
-    DATA mv_branch_base TYPE zif_abapgit_git_definitions=>ty_sha1.
+    " The changes were reviewed against this commit, only it may become the parent
+    DATA mv_reviewed_head TYPE zif_abapgit_git_definitions=>ty_sha1.
     " The remote has changed, but reading it again has not succeeded yet
     DATA mv_review_reason TYPE string.
     " The commit the push is based on, initial if it cannot be compared with the remote
@@ -217,14 +220,14 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     CLEAR mv_head.
     TRY.
         note_head( ).
-        IF mv_branch_base IS INITIAL OR mv_branch_base = mv_head.
+        IF mv_reviewed_head IS INITIAL OR mv_reviewed_head = mv_head.
           zcl_abapgit_services_git=>commit(
             is_commit         = ms_commit
             iv_save_committer = abap_true
             ii_repo_online    = mi_repo_online
             io_stage          = mo_stage ).
         ELSE.
-          lv_review_reason = 'Somebody else has already committed to the new branch'.
+          lv_review_reason = 'Nothing was committed'.
         ENDIF.
       CATCH zcx_abapgit_auth_required zcx_abapgit_cancel INTO lx_error.
         IF is_head_advanced( ) = abap_false.
@@ -270,12 +273,13 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
 
     super->constructor( ).
 
-    mi_repo_online = ii_repo_online.
-    mo_stage       = io_stage.
-    mo_patch       = io_patch.
-    ms_commit      = is_commit.
-    mt_stage       = mo_stage->get_all( ).
-    mv_sci_result  = iv_sci_result.
+    mi_repo_online   = ii_repo_online.
+    mo_stage         = io_stage.
+    mo_patch         = io_patch.
+    mv_reviewed_head = iv_head.
+    ms_commit        = is_commit.
+    mt_stage         = mo_stage->get_all( ).
+    mv_sci_result    = iv_sci_result.
 
     " Get settings from DB
     mo_settings = zcl_abapgit_persist_factory=>get_settings( )->read( ).
@@ -314,6 +318,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
         ii_repo_online = ii_repo_online
         io_stage       = io_stage
         io_patch       = io_patch
+        iv_head        = iv_head
         is_commit      = is_commit.
 
   ENDMETHOD.
@@ -330,7 +335,6 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
 
     " creates a new branch and automatically switches to it
     lv_new_branch_name = branch_name_to_internal( lv_new_branch_name ).
-    mv_branch_base = mi_repo_online->get_current_remote( ).
     mi_repo_online->create_branch( lv_new_branch_name ).
 
     " A retry after an error must not create it again

@@ -554,8 +554,6 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
 
     FIELD-SYMBOLS: <ls_status> LIKE LINE OF lt_status.
 
-    CLEAR: mt_diff_files.
-
     get_files_and_status(
       EXPORTING
         is_file   = is_file
@@ -564,6 +562,9 @@ CLASS zcl_abapgit_gui_page_diff_base IMPLEMENTATION.
         et_local  = lt_local
         et_remote = lt_remote
         et_status = lt_status ).
+
+    " Not before the files are read. If this fails, the page keeps its files and selection
+    CLEAR mt_diff_files.
 
     IF is_file IS NOT INITIAL.        " Diff for one file
 
