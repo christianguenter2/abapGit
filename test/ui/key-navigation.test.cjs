@@ -73,3 +73,12 @@ test('editing controls retain their keyboard behavior', () => {
   }
   assert.equal(p.clicks(), 0);
 });
+
+test('a menu locked beside a popup does not open', () => {
+  const p = menu();
+  p.document.activeElement.classList = { contains: name => name === 'locked' };
+  assert.equal(p.key('Enter'), true);
+  assert.equal(p.key(' '), true);
+  assert.equal(p.dropdown.classList.contains('force-nav-hover'), false);
+  assert.equal(p.clicks(), 0);
+});

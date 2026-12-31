@@ -237,3 +237,13 @@ test('hint scope is refreshed when a modal opens and closes', () => {
   assert.equal(p.hints.hintsMap.last, 2);
   assert.equal(p.hints.hintsMap[1].parent, background);
 });
+
+test('commands hidden in the popup get no hint', () => {
+  const hidden = [node('INPUT', { type: 'submit' }), node('A')];
+  const shown = [node('INPUT', { type: 'submit' }), node('A')];
+  const p = page([], [hidden[0], shown[0], hidden[1], shown[1]]);
+  p.context.getComputedStyle = element => ({ display: hidden.includes(element) ? 'none' : 'inline-block' });
+  p.key('f');
+  assert.deepEqual([p.hints.hintsMap[1].parent, p.hints.hintsMap[2].parent, p.hints.hintsMap.last], [...shown, 2]);
+  hidden.forEach(element => assert.equal(element.children.length, 0));
+});

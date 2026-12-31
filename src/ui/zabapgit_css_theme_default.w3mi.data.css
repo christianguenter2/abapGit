@@ -499,9 +499,11 @@ table.settings_tab input:focus {
 .dialog textarea {
   font-family: var(--theme-primary-font);
 }
-.modal.side-by-side {
-  background-color: var(--theme-background-color);
-  border-left-color: var(--theme-container-border-color);
+@media (min-width: 1200px) {
+  .modal.side-by-side {
+    background-color: var(--theme-background-color);
+    border-left-color: var(--theme-container-border-color);
+  }
 }
 .dialog li.dialog-commands a,
 .dialog li.dialog-commands input[type="submit"] {

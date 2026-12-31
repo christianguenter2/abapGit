@@ -1691,15 +1691,17 @@ table.unit_tests {
 }
 
 /* Popup beside the page. In narrow windows it stays over the page, then there
-   is nothing to switch */
-@media (max-width: 1199px) {
-  .commit-popup input[formaction="sapevent:switch_commit_layout"],
-  .commit-popup a[data-sapevent="switch_commit_layout"] {
-    display: none;
-  }
+   is nothing to switch. The browser control can change the start of the action */
+.commit-popup input[formaction$=":switch_commit_layout"],
+.commit-popup a[data-sapevent="switch_commit_layout"] {
+  display: none;
 }
 
 @media (min-width: 1200px) {
+  .commit-popup input[formaction$=":switch_commit_layout"],
+  .commit-popup a[data-sapevent="switch_commit_layout"] {
+    display: inline-block;
+  }
   .modal.side-by-side {
     top: 0;
     bottom: 0;
@@ -1720,6 +1722,7 @@ table.unit_tests {
   }
   .side-by-side .dialog li.dialog-commands input,
   .side-by-side .dialog li.dialog-commands a {
+    display: inline-block;
     margin-bottom: 6px;
   }
   .side-by-side .stage_tab td {
@@ -1736,8 +1739,23 @@ table.unit_tests {
   .beside-popup .sticky,
   .beside-popup .sticky_full_width {
     width: calc(100% - 440px);
+    max-height: none;
     box-sizing: border-box;
   }
+  .beside-popup .sticky_full_width {
+    left: 0;
+  }
+  /* The toolbar can wrap to a second line */
+  .beside-popup div#header:after {
+    content: "";
+    display: block;
+    clear: both;
+  }
+}
+
+/* Hotkeys, in front of the popup */
+.beside-popup div.info-panel {
+  z-index: 1015;
 }
 
 .beside-popup a.locked,

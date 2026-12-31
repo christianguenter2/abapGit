@@ -1419,6 +1419,7 @@ DiffHelper.prototype.keepState = function() {
 
   this.collapsedByDefault = this.getCollapsedFiles().length > 0;
   this.restoreState(readStoredState("sessionStorage", this.STATE_KEY));
+  this.anchor = this.getAnchor();
 
   var save = this.saveState.bind(this);
   var timer;
@@ -1813,6 +1814,7 @@ KeyNavigation.prototype.onkeydown = function(event) {
 KeyNavigation.prototype.onEnterOrSpace = function() {
   if (document.activeElement.nodeName !== "A") return;
   var anchor = document.activeElement;
+  if (anchor.classList && anchor.classList.contains("locked")) return true; // see lockPageBesidePopup
 
   if (anchor.href.replace(/#$/, "") === document.location.href.replace(/#$/, "")
     && !anchor.onclick
@@ -2101,6 +2103,12 @@ LinkHints.prototype.isDisabled = function(element) {
   return element.disabled || (matches && matches.call(element, ":disabled"));
 };
 
+// The command to switch the layout of the commit form is hidden in narrow windows
+LinkHints.prototype.isHiddenCommand = function(element) {
+  if (element.nodeName !== "A" && element.type !== "submit") return false; // others are styled, e.g. radio buttons
+  return !!window.getComputedStyle && window.getComputedStyle(element).display === "none";
+};
+
 LinkHints.prototype.deployHintContainers = function() {
   // The page behind an open popup is not interactive
   var root        = document.getElementById("modal") || document;
@@ -2117,6 +2125,10 @@ LinkHints.prototype.deployHintContainers = function() {
       continue;
     }
     if (hintTargets[i].type === "radio" && !isSelectableRadio(hintTargets[i])) {
+      continue;
+    }
+    // In the popup only: asking for the style of each link is slow on large pages
+    if (root !== document && this.isHiddenCommand(hintTargets[i])) {
       continue;
     }
 
@@ -3508,7 +3520,7 @@ function trapFocus() {
 // would lose what is entered in the popup or change what it is about.
 // eslint-disable-next-line no-unused-vars
 function lockPageBesidePopup() {
-  var usableIds = ["modal", "jump", "diff-filter", "message"]; // popup, two menus, error message
+  var usableIds = ["modal", "jump", "diff-filter", "message", "hotkeys"]; // popup, two menus, two panels
 
   // The link or control at the element, null if there is none or it can be used
   function findLocked(element) {

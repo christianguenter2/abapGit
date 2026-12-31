@@ -88,7 +88,7 @@ test("a page without a popup gets no focus trap", () => {
 });
 
 // The page beside the popup: a link, a line checkbox in its cell, a collapse icon, the
-// Jump and Filter menus, an error message and the popup itself
+// Jump and Filter menus, an error message, the hotkeys and the popup itself
 function besidePage() {
   const listeners = {};
   const node = (nodeName, { id = "", type } = {}, ...children) => {
@@ -104,7 +104,7 @@ function besidePage() {
   const items = {
     refresh: link("refresh_all"), back: link("", "go_back"), home: link("", "go_home"), icon: node("I"), code: node("TD"),
     checkbox: node("INPUT", { type: "checkbox", id: "patch_line_1_1_1" }),
-    jumpTitle: link(""), jump: link("li_jump_1"), filter: link(""), close: link(""), cancel: link(""),
+    jumpTitle: link(""), jump: link("li_jump_1"), filter: link(""), close: link(""), closeHotkeys: link(""), cancel: link(""),
     popupCheckbox: node("INPUT", { type: "checkbox" })
   };
   items.linkIcon = node("I");
@@ -115,6 +115,7 @@ function besidePage() {
     node("LI", {}, items.jumpTitle, node("UL", { id: "jump" }, node("LI", {}, items.jump))),
     node("UL", { id: "diff-filter" }, node("LI", {}, items.filter)),
     node("DIV", { id: "message" }, items.close),
+    node("DIV", { id: "hotkeys" }, items.closeHotkeys),
     node("DIV", { id: "modal" }, items.cancel, node("LABEL", {}, items.popupCheckbox)));
   const document = {
     body,
@@ -139,7 +140,7 @@ test("beside the popup, the page can be read but not left or changed", () => {
   const { items, body, click } = besidePage();
   assert.equal(body.classList.contains("beside-popup"), true);
   ["refresh", "home", "link", "linkIcon", "checkbox", "cell"].forEach(name => assert.equal(click(name), "locked", name));
-  ["back", "icon", "code", "jumpTitle", "jump", "filter", "close", "cancel", "popupCheckbox"]
+  ["back", "icon", "code", "jumpTitle", "jump", "filter", "close", "closeHotkeys", "cancel", "popupCheckbox"]
     .forEach(name => assert.equal(click(name), "usable", name));
   assert.equal(items.checkbox.disabled, true);
   assert.equal(items.popupCheckbox.disabled, false);

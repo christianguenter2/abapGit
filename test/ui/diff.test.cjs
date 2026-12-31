@@ -232,6 +232,15 @@ test("collapsed files and invalid places are no problem for the scroll position"
   });
 });
 
+test("resizing right after rendering keeps the line in place", () => {
+  const page = scrolledPage(memoryStorage(), { width: 1000, rowHeight: 10, scrollTop: 1205 });
+  page.helper.keepState(); // now with the rows
+  page.helper.dom.diffList.offsetWidth = 600;
+  page.zoom = 2;
+  page.resize();
+  assert.equal(page.html.scrollTop, 2 * 1200 + 5);
+});
+
 test("resizing the window keeps the line in place", () => {
   const page = scrolledPage(memoryStorage(), { width: 1000, rowHeight: 10, scrollTop: 1205 });
   page.click();
