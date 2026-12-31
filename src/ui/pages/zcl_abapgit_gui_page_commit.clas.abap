@@ -849,6 +849,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     CASE ii_event->mv_action.
       WHEN c_event-switch_layout.
         switch_layout( ).
+        CREATE OBJECT mo_validation_log. " The next commit validates again
         rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
       WHEN c_event-adjust_message.
         lv_comment = mo_form_data->get( c_id-comment ).

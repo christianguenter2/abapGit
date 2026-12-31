@@ -127,7 +127,10 @@ CLASS ltcl_remote_changes IMPLEMENTATION.
       EXPORTING
         ii_repo_online = li_repo
         io_stage       = mo_stage.
-    " Not validated: no committer, no comment
+    lo_form->mo_validation_log->set(
+      iv_key = 'committer_email'
+      iv_val = 'Invalid email address' ).
+    " Not validated: no committer, no comment. Errors of an earlier commit are outdated
     lv_postdata = 'body=My text'.
     APPEND lv_postdata TO lt_postdata.
     ls_handled = lo_form->zif_abapgit_gui_event_handler~on_event( zcl_abapgit_gui_event=>new(
