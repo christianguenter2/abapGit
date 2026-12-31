@@ -57,7 +57,7 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
       RAISING
         zcx_abapgit_exception.
 
-    "! Show the commit form the other way, as long as this page is open
+    "! Show the commit form the other way and save this as personal setting
     METHODS switch_form_layout
       RAISING
         zcx_abapgit_exception.
@@ -111,8 +111,6 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
     DATA mv_reviewed_head TYPE zif_abapgit_git_definitions=>ty_sha1.
     " Bound while the commit form is open
     DATA mo_commit_form TYPE REF TO zcl_abapgit_gui_page_commit.
-    " Initial if the personal setting applies
-    DATA mv_form_layout TYPE zif_abapgit_persist_user=>ty_s_user_settings-commit_form.
     DATA mi_repo_online TYPE REF TO zif_abapgit_repo_online .
     " Result of the last code inspection, valid for this check variant and the shown changes
     DATA mv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result .
@@ -612,25 +610,31 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
   METHOD is_form_side_by_side.
 
-    DATA lv_layout LIKE mv_form_layout.
+    DATA lo_settings TYPE REF TO zcl_abapgit_settings.
 
-    lv_layout = mv_form_layout.
-    IF lv_layout IS INITIAL.
-      lv_layout = zcl_abapgit_persist_factory=>get_settings( )->read( )->get_commit_form( ).
-    ENDIF.
-
-    rv_yes = boolc( lv_layout = zcl_abapgit_settings=>c_commit_form-side_by_side ).
+    lo_settings = zcl_abapgit_persist_factory=>get_settings( )->read( ).
+    rv_yes = boolc( lo_settings->get_commit_form( ) = zcl_abapgit_settings=>c_commit_form-side_by_side ).
 
   ENDMETHOD.
 
 
   METHOD switch_form_layout.
 
+    DATA lo_settings TYPE REF TO zcl_abapgit_settings.
+    DATA ls_user_settings TYPE zif_abapgit_persist_user=>ty_s_user_settings.
+
+    lo_settings = zcl_abapgit_persist_factory=>get_settings( )->read( ).
+    ls_user_settings = lo_settings->get_user_settings( ).
+
     IF is_form_side_by_side( ) = abap_true.
-      mv_form_layout = zcl_abapgit_settings=>c_commit_form-overlay.
+      ls_user_settings-commit_form = zcl_abapgit_settings=>c_commit_form-overlay.
     ELSE.
-      mv_form_layout = zcl_abapgit_settings=>c_commit_form-side_by_side.
+      ls_user_settings-commit_form = zcl_abapgit_settings=>c_commit_form-side_by_side.
     ENDIF.
+
+    " Only the personal settings, the global ones can have been changed by others
+    zcl_abapgit_persist_factory=>get_user( )->set_settings( ls_user_settings ).
+    lo_settings->set_commit_form( ls_user_settings-commit_form ).
 
   ENDMETHOD.
 

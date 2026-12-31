@@ -69,8 +69,10 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
         commit         TYPE string VALUE 'commit',
         commit_patch   TYPE string VALUE 'commit_patch',
         adjust_message TYPE string VALUE 'adjust_message',
-        switch_layout  TYPE string VALUE 'switch_commit_layout', " also used in CSS
+        switch_layout  TYPE string VALUE 'switch_commit_layout',
       END OF c_event.
+
+    CONSTANTS c_form_id TYPE string VALUE 'commit-form'.
 
     DATA mo_form TYPE REF TO zcl_abapgit_html_form.
     DATA mo_form_data TYPE REF TO zcl_abapgit_string_map.
@@ -137,6 +139,11 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
         VALUE(rv_state) TYPE i
       RAISING
         zcx_abapgit_exception.
+    METHODS render_layout_switch
+      IMPORTING
+        !iv_side_by_side TYPE abap_bool
+      RETURNING
+        VALUE(rv_html)   TYPE string.
     METHODS render_stage_summary
       RETURNING
         VALUE(ri_html) TYPE REF TO zif_abapgit_html
@@ -469,7 +476,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     CONSTANTS lc_commitmsg_comment_min_len TYPE i VALUE 1.
 
     ro_form = zcl_abapgit_html_form=>create(
-      iv_form_id   = 'commit-form'
+      iv_form_id   = c_form_id
       iv_help_page = 'https://docs.abapgit.org/guide-stage-commit.html' ).
 
     lv_commitmsg_comment_length = mo_settings->get_commitmsg_comment_length( ).
@@ -539,17 +546,6 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     ro_form->command(
       iv_label  = lv_button_text
       iv_action = zif_abapgit_definitions=>c_action-go_back ).
-
-    IF mo_patch IS BOUND.
-      IF mo_patch->is_form_side_by_side( ) = abap_true.
-        lv_button_text = 'Show Over the Diff'.
-      ELSE.
-        lv_button_text = 'Show Side by Side'.
-      ENDIF.
-      ro_form->command(
-        iv_label  = lv_button_text
-        iv_action = c_event-switch_layout ).
-    ENDIF.
 
   ENDMETHOD.
 
@@ -632,6 +628,31 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     zcx_abapgit_exception=>raise(
       iv_text     = |{ ix_error->get_text( ) } (branch { lv_branch } was created and is now selected)|
       ix_previous = ix_error ).
+
+  ENDMETHOD.
+
+
+  METHOD render_layout_switch.
+
+    DATA lv_text TYPE string.
+    DATA lv_title TYPE string.
+    DATA lv_js TYPE string.
+
+    IF iv_side_by_side = abap_true.
+      lv_text  = 'Over the Diff'.
+      lv_title = 'Show this form over the diff (saved in your personal settings)'.
+    ELSE.
+      lv_text  = 'Side by Side'.
+      lv_title = 'Show this form beside the diff (saved in your personal settings)'.
+    ENDIF.
+
+    " Submit the form, a plain link would lose what is entered
+    lv_js = |submitSapeventForm(\{ \}, '{ c_event-switch_layout }', 'post', |
+         && |document.getElementById('{ c_form_id }')); return false;|.
+
+    rv_html = |<a href="#" class="layout-switch" data-sapevent="{ c_event-switch_layout }"|
+           && | onclick="{ lv_js }" title="{ lv_title }">|
+           && |{ zcl_abapgit_html=>icon( 'cog' ) } { lv_text }</a>|.
 
   ENDMETHOD.
 
@@ -773,10 +794,6 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     ENDIF.
 
     mo_patch->switch_form_layout( ).
-
-    " The command has another text now
-    mo_form = get_form_schema( ).
-    mo_form_util = zcl_abapgit_html_form_utils=>create( mo_form ).
 
   ENDMETHOD.
 
@@ -928,6 +945,9 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     ENDIF.
 
     ri_html->add( '<div id="stage-summary" class="dialog w800px paddings">' ).
+    IF mo_patch IS BOUND.
+      ri_html->add( render_layout_switch( mo_patch->is_form_side_by_side( ) ) ).
+    ENDIF.
     ri_html->add( render_stage_summary( ) ).
     IF mo_patch IS BOUND.
       ri_html->add( render_remote_changes( ) ).

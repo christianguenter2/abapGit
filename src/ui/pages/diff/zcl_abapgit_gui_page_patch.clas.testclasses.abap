@@ -262,6 +262,8 @@ ENDCLASS.
 CLASS lcl_continue_user DEFINITION FINAL.
   PUBLIC SECTION.
     INTERFACES zif_abapgit_persist_user.
+    DATA ms_settings TYPE zif_abapgit_persist_user=>ty_s_user_settings.
+    DATA mv_fail_save TYPE abap_bool.
 ENDCLASS.
 
 CLASS lcl_continue_settings DEFINITION FINAL.
@@ -534,6 +536,10 @@ CLASS lcl_continue_user IMPLEMENTATION.
   METHOD zif_abapgit_persist_user~get_settings.
   ENDMETHOD.
   METHOD zif_abapgit_persist_user~set_settings.
+    IF mv_fail_save = abap_true.
+      zcx_abapgit_exception=>raise( 'Test save failure' ).
+    ENDIF.
+    ms_settings = is_user_settings.
   ENDMETHOD.
   METHOD zif_abapgit_persist_user~get_list_settings.
   ENDMETHOD.
@@ -1180,10 +1186,12 @@ CLASS ltcl_selection DEFINITION FINAL FOR TESTING
     DATA mo_repo TYPE REF TO lcl_continue_repo.
     DATA mo_inspector TYPE REF TO lcl_inspector.
     DATA mo_settings TYPE REF TO lcl_continue_settings.
+    DATA mo_user TYPE REF TO lcl_continue_user.
     METHODS setup RAISING cx_static_check.
     METHODS teardown.
     METHODS form_layout_from_settings FOR TESTING RAISING cx_static_check.
     METHODS switch_form_layout FOR TESTING RAISING cx_static_check.
+    METHODS switch_form_layout_not_saved FOR TESTING RAISING cx_static_check.
     METHODS inspection_passed FOR TESTING RAISING cx_static_check.
     METHODS inspection_with_findings FOR TESTING RAISING cx_static_check.
     METHODS inspection_blocks_commit FOR TESTING RAISING cx_static_check.
@@ -1269,7 +1277,6 @@ CLASS ltcl_selection IMPLEMENTATION.
   METHOD setup.
 
     DATA lo_srv TYPE REF TO lcl_continue_repo_srv.
-    DATA lo_user TYPE REF TO lcl_continue_user.
     DATA ls_repo TYPE zif_abapgit_persistence=>ty_repo.
     DATA ls_file TYPE zif_abapgit_git_definitions=>ty_file.
 
@@ -1278,8 +1285,8 @@ CLASS ltcl_selection IMPLEMENTATION.
     mi_previous_settings = zcl_abapgit_persist_factory=>get_settings( ).
     CREATE OBJECT mo_settings.
     zcl_abapgit_persist_injector=>set_settings( mo_settings ).
-    CREATE OBJECT lo_user.
-    zcl_abapgit_persist_injector=>set_current_user( lo_user ).
+    CREATE OBJECT mo_user.
+    zcl_abapgit_persist_injector=>set_current_user( mo_user ).
     CREATE OBJECT lo_srv.
     ls_repo-key = '1'.
     ls_repo-url = 'https://github.com/abapGit/abapGit.git'.
@@ -1402,6 +1409,8 @@ CLASS ltcl_selection IMPLEMENTATION.
     DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
     DATA lo_form TYPE REF TO zcl_abapgit_gui_page_commit.
 
+    CREATE OBJECT mo_settings->mo_settings.
+    mo_settings->mo_settings->set_defaults( ).
     select_and_commit( ).
     lo_form = mo_patch->mo_commit_form.
     li_form = lo_form.
@@ -1416,8 +1425,35 @@ CLASS ltcl_selection IMPLEMENTATION.
     cl_abap_unit_assert=>assert_equals(
       act = mo_patch->is_form_side_by_side( )
       exp = abap_true ).
+    " Saved for the next time, the other personal settings are kept
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_user->ms_settings-commit_form
+      exp = zcl_abapgit_settings=>c_commit_form-side_by_side ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_user->ms_settings-max_lines
+      exp = 500 ).
 
     li_form->on_event( zcl_abapgit_gui_event=>new( iv_action = 'switch_commit_layout' ) ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_patch->is_form_side_by_side( )
+      exp = abap_false ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_user->ms_settings-commit_form
+      exp = zcl_abapgit_settings=>c_commit_form-overlay ).
+
+  ENDMETHOD.
+
+  METHOD switch_form_layout_not_saved.
+
+    CREATE OBJECT mo_settings->mo_settings.
+    mo_settings->mo_settings->set_defaults( ).
+    mo_user->mv_fail_save = abap_true.
+    TRY.
+        mo_patch->switch_form_layout( ).
+        cl_abap_unit_assert=>fail( ).
+      CATCH zcx_abapgit_exception ##NO_HANDLER.
+    ENDTRY.
+    " Shown as before, like after a restart
     cl_abap_unit_assert=>assert_equals(
       act = mo_patch->is_form_side_by_side( )
       exp = abap_false ).

@@ -45,6 +45,8 @@ CLASS zcl_abapgit_persist_settings IMPLEMENTATION.
 
   METHOD zif_abapgit_persist_settings~read.
 
+    DATA ls_user_settings TYPE zif_abapgit_persist_user=>ty_s_user_settings.
+
     IF mo_settings IS BOUND.
       " Return Buffered Settings
       ro_settings = mo_settings.
@@ -66,6 +68,15 @@ CLASS zcl_abapgit_persist_settings IMPLEMENTATION.
       CATCH zcx_abapgit_not_found zcx_abapgit_exception.
 
         ro_settings->set_defaults( ).
+
+        " The personal settings can be saved before the global ones
+        TRY.
+            ls_user_settings = zcl_abapgit_persist_factory=>get_user( )->get_settings( ).
+            IF ls_user_settings IS NOT INITIAL.
+              ro_settings->set_user_settings( ls_user_settings ).
+            ENDIF.
+          CATCH zcx_abapgit_exception ##NO_HANDLER.
+        ENDTRY.
 
     ENDTRY.
 

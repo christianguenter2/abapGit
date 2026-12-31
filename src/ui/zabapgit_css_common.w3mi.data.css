@@ -1691,16 +1691,16 @@ table.unit_tests {
 }
 
 /* Popup beside the page. In narrow windows it stays over the page, then there
-   is nothing to switch. The browser control can change the start of the action */
-.commit-popup input[formaction$=":switch_commit_layout"],
-.commit-popup a[data-sapevent="switch_commit_layout"] {
+   is nothing to switch */
+.commit-popup .layout-switch {
   display: none;
+  float: right;
+  margin-left: 1em;
 }
 
 @media (min-width: 1200px) {
-  .commit-popup input[formaction$=":switch_commit_layout"],
-  .commit-popup a[data-sapevent="switch_commit_layout"] {
-    display: inline-block;
+  .commit-popup .layout-switch {
+    display: block;
   }
   .modal.side-by-side {
     top: 0;

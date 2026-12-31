@@ -26,6 +26,7 @@ CLASS ltcl_remote_changes DEFINITION FINAL FOR TESTING
     METHODS says_what_happens FOR TESTING RAISING cx_static_check.
     METHODS no_warning FOR TESTING RAISING cx_static_check.
     METHODS switch_layout_keeps_input FOR TESTING RAISING cx_static_check.
+    METHODS layout_switch FOR TESTING RAISING cx_static_check.
     METHODS add
       IMPORTING
         iv_filename TYPE string
@@ -114,6 +115,26 @@ CLASS ltcl_remote_changes IMPLEMENTATION.
   METHOD no_warning.
     add( 'local_only.abap' ).
     cl_abap_unit_assert=>assert_initial( render( ) ).
+  ENDMETHOD.
+
+  METHOD layout_switch.
+    DATA lo_form TYPE REF TO zcl_abapgit_gui_page_commit.
+    DATA li_repo TYPE REF TO zif_abapgit_repo_online.
+    DATA lv_html TYPE string.
+
+    CREATE OBJECT lo_form
+      EXPORTING
+        ii_repo_online = li_repo
+        io_stage       = mo_stage.
+
+    " It is outside the form, but must send what is entered
+    lv_html = lo_form->render_layout_switch( abap_false ).
+    assert_contains( iv_html = lv_html
+                     iv_text = `</i> Side by Side</a>` ).
+    assert_contains( iv_html = lv_html
+                     iv_text = `'switch_commit_layout', 'post', document.getElementById('commit-form')` ).
+    assert_contains( iv_html = lo_form->render_layout_switch( abap_true )
+                     iv_text = `</i> Over the Diff</a>` ).
   ENDMETHOD.
 
   METHOD switch_layout_keeps_input.
