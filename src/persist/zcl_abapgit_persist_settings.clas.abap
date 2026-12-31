@@ -69,10 +69,11 @@ CLASS zcl_abapgit_persist_settings IMPLEMENTATION.
 
         ro_settings->set_defaults( ).
 
-        " The personal settings can be saved before the global ones
+        " The layout switch on the Diff page saves the personal settings before the global ones.
+        " It saves all of them, older records can be incomplete and would replace the defaults
         TRY.
             ls_user_settings = zcl_abapgit_persist_factory=>get_user( )->get_settings( ).
-            IF ls_user_settings IS NOT INITIAL.
+            IF ls_user_settings-commit_form IS NOT INITIAL.
               ro_settings->set_user_settings( ls_user_settings ).
             ENDIF.
           CATCH zcx_abapgit_exception ##NO_HANDLER.

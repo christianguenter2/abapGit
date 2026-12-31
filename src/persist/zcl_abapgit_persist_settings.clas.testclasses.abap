@@ -12,6 +12,12 @@ CLASS ltcl_settings DEFINITION
     METHODS setup.
     METHODS teardown RAISING zcx_abapgit_exception.
     METHODS personal_without_global FOR TESTING RAISING zcx_abapgit_exception.
+    METHODS incomplete_without_global FOR TESTING RAISING zcx_abapgit_exception.
+    METHODS is_global_saved
+      RETURNING
+        VALUE(rv_yes) TYPE abap_bool
+      RAISING
+        zcx_abapgit_exception.
 
 ENDCLASS.
 
@@ -35,29 +41,61 @@ CLASS ltcl_settings IMPLEMENTATION.
     COMMIT WORK.
   ENDMETHOD.
 
-  METHOD personal_without_global.
-
-    DATA lo_settings TYPE REF TO zcl_abapgit_settings.
-    DATA ls_user_settings TYPE zif_abapgit_persist_user=>ty_s_user_settings.
+  METHOD is_global_saved.
 
     TRY.
         zcl_abapgit_persistence_db=>get_instance( )->read(
           iv_type  = zcl_abapgit_persistence_db=>c_type_settings
           iv_value = '' ).
-        RETURN. " Can't test, the global settings were saved on this system
-      CATCH zcx_abapgit_not_found ##NO_HANDLER.
+        rv_yes = abap_true.
+      CATCH zcx_abapgit_not_found.
+        rv_yes = abap_false.
     ENDTRY.
 
-    ls_user_settings-commit_form = zcl_abapgit_settings=>c_commit_form-side_by_side.
-    zcl_abapgit_persist_factory=>get_user( )->set_settings( ls_user_settings ).
+  ENDMETHOD.
+
+  METHOD personal_without_global.
+
+    DATA lo_settings TYPE REF TO zcl_abapgit_settings.
+
+    IF is_global_saved( ) = abap_true.
+      RETURN. " Can't test
+    ENDIF.
+
+    " Like the layout switch on the Diff page
+    CREATE OBJECT lo_settings.
+    lo_settings->set_defaults( ).
+    lo_settings->set_commit_form( zcl_abapgit_settings=>c_commit_form-side_by_side ).
+    zcl_abapgit_persist_factory=>get_user( )->set_settings( lo_settings->get_user_settings( ) ).
 
     lo_settings = zcl_abapgit_persist_factory=>get_settings( )->read( ).
     cl_abap_unit_assert=>assert_equals(
       act = lo_settings->get_commit_form( )
       exp = zcl_abapgit_settings=>c_commit_form-side_by_side ).
     cl_abap_unit_assert=>assert_equals(
+      act = lo_settings->get_max_lines( )
+      exp = 500 ).
+    cl_abap_unit_assert=>assert_equals(
       act = lo_settings->get_commitmsg_comment_length( )
       exp = zcl_abapgit_settings=>c_commitmsg_comment_length_dft ).
+
+  ENDMETHOD.
+
+  METHOD incomplete_without_global.
+
+    DATA lo_settings TYPE REF TO zcl_abapgit_settings.
+
+    IF is_global_saved( ) = abap_true.
+      RETURN. " Can't test
+    ENDIF.
+
+    " Saves only this field, the defaults must stay
+    zcl_abapgit_persist_factory=>get_user( )->set_default_git_user_name( 'Test User' ).
+
+    lo_settings = zcl_abapgit_persist_factory=>get_settings( )->read( ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lo_settings->get_max_lines( )
+      exp = 500 ).
 
   ENDMETHOD.
 
