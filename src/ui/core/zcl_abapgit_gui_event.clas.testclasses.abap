@@ -178,6 +178,8 @@ CLASS ltcl_html_action_utils DEFINITION FOR TESTING RISK LEVEL HARMLESS
     METHODS parse_fields_wrong_format FOR TESTING.
     METHODS parse_post_form_data FOR TESTING.
     METHODS parse_fields_typed_percent FOR TESTING RAISING zcx_abapgit_exception.
+    METHODS parse_post_plus FOR TESTING RAISING zcx_abapgit_exception.
+    METHODS parse_link_plus FOR TESTING RAISING zcx_abapgit_exception.
     METHODS parse_fields_webgui FOR TESTING.
     METHODS parse_fields_webgui_namespace FOR TESTING.
     METHODS parse_fields_webgui_multiline FOR TESTING.
@@ -490,7 +492,7 @@ CLASS ltcl_html_action_utils IMPLEMENTATION.
 
   METHOD parse_fields_typed_percent.
 
-    " The page sends "%" as "%25" and "&" as "%26", see protectFormData in common.js
+    " The page sends "%", "&" and "+" as codes, see encodeFormText in common.js
     _given_string_is( `comment=A %26 B 100%25 %2526 %253A&path%26x=c` ).
     _when_fields_are_parsed( ).
     _then_field_count_should_be( 2 ).
@@ -504,6 +506,39 @@ CLASS ltcl_html_action_utils IMPLEMENTATION.
       iv_index = 2
       iv_name  = 'path&x'
       iv_value = 'c' ).
+
+  ENDMETHOD.
+
+  METHOD parse_post_plus.
+
+    DATA lt_post_data TYPE zif_abapgit_html_viewer=>ty_post_data.
+
+    APPEND `comment=1 %2B 1 %252B&a%2Bb=c` TO lt_post_data.
+    mt_parsed_fields = zcl_abapgit_gui_event=>parse_post_form_data( lt_post_data ).
+    _then_field_count_should_be( 2 ).
+
+    _then_fields_should_be(
+      iv_index = 1
+      iv_name  = 'comment'
+      iv_value = '1 + 1 %2B' ).
+
+    _then_fields_should_be(
+      iv_index = 2
+      iv_name  = 'a+b'
+      iv_value = 'c' ).
+
+  ENDMETHOD.
+
+  METHOD parse_link_plus.
+
+    " Only forms encode the "+", see encodeFormText in common.js
+    _given_string_is( `value=A%2BB` ).
+    _when_fields_are_parsed( ).
+
+    _then_fields_should_be(
+      iv_index = 1
+      iv_name  = 'value'
+      iv_value = 'A%2BB' ).
 
   ENDMETHOD.
 

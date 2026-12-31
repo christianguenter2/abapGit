@@ -760,7 +760,8 @@ CLASS zcl_abapgit_html_form IMPLEMENTATION.
 
   METHOD render_field_hidden.
 
-    ii_html->add( |<input type="hidden" name="{ is_field-name }" id="{ is_field-name }" value="{ is_attr-value }">| ).
+    ii_html->add( |<input type="hidden" data-sapevent-field name="{ is_field-name }" id="{ is_field-name }"| &&
+                  | value="{ is_attr-value }">| ).
 
   ENDMETHOD.
 

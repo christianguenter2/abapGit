@@ -233,6 +233,10 @@ CLASS zcl_abapgit_gui_event IMPLEMENTATION.
     DATA lv_serialized_post_data TYPE string.
 
     lv_serialized_post_data = translate_postdata( it_post_data ).
+
+    " Forms encode the "+", because the HTML GUI makes it a space. Links do not, so not in unescape
+    REPLACE ALL OCCURRENCES OF '%2B' IN lv_serialized_post_data WITH '+' IGNORING CASE.
+
     IF iv_upper_cased = abap_true.
       rt_fields = parse_fields_upper_case_name( lv_serialized_post_data ).
     ELSE.

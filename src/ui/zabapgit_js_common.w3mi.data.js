@@ -329,7 +329,7 @@ function submitSapeventForm(params, action, method, form) {
     hiddenField.setAttribute("type", "hidden");
     hiddenField.setAttribute("name", key);
     hiddenField.setAttribute("value", params[key]);
-    if (isGlobalForm) hiddenField.setAttribute("data-sapevent-field", "");
+    hiddenField.setAttribute("data-sapevent-field", "");
     form.appendChild(hiddenField);
   }
 
@@ -393,42 +393,83 @@ function setInitialFocusWithQuerySelector(sSelector, bFocusParent) {
 // returns without saving.
 function submitForm(form) {
   gSapeventNavPending = true;
-  form.submit();
+  var restoreFields = encodeFieldsForSubmit(form);
+  try {
+    form.submit();
+  } finally {
+    restoreFields();
+  }
 }
 
 function submitFormById(id) {
   submitForm(document.getElementById(id));
 }
 
-// SAP GUI for Java decodes the form data before ABAP gets it, so an "&" in a value
-// would end the value there. SAP GUI for Windows keeps the "&" encoded, but not a "%"
-// (a typed "%26" became "&"). Encode both once more, zcl_abapgit_gui_event decodes
-// them. WebGUI collects the values itself. IE does not have this event.
-function protectFormData(event) {
-  if (gEnv.isWebGui) return;
-  if (/^https?:/i.test(event.target.getAttribute("action"))) return; // not for ABAP, e.g. the HTML validator
+// The GUIs change the form data before ABAP gets it:
+// - SAP GUI for Java decodes it, so an "&" in a value would end the value there
+// - SAP GUI for Windows leaves a "%" as it is, so a typed "%26" became "&"
+// - WebGUI does the same and turns a "+" into a space
+// Encode these characters once more, zcl_abapgit_gui_event decodes them.
+function encodeFormText(text) {
+  return text.replace(/%/g, "%25").replace(/&/g, "%26").replace(/\+/g, "%2B");
+}
 
-  function encode(text) {
-    return text.replace(/%/g, "%25").replace(/&/g, "%26");
-  }
+function encodeFormData(event) {
+  if (gEnv.isWebGui) return; // see encodeFieldsForSubmit
+  if (/^https?:/i.test(event.target.getAttribute("action"))) return; // not for ABAP, e.g. the HTML validator
 
   var formData  = event.formData;
   var entries   = [];
   var isChanged = false;
   formData.forEach(function(value, name) {
     entries.push({ name: name, value: value });
-    if (/[%&]/.test(name) || (typeof value === "string" && /[%&]/.test(value))) isChanged = true;
+    if (/[%&+]/.test(name) || (typeof value === "string" && /[%&+]/.test(value))) isChanged = true;
   });
   if (!isChanged) return; // the usual case, Stage sends thousands of files
   entries.forEach(function(entry) {
     formData.delete(entry.name);
   });
   entries.forEach(function(entry) {
-    formData.append(encode(entry.name), typeof entry.value === "string" ? encode(entry.value) : entry.value);
+    formData.append(encodeFormText(entry.name),
+      typeof entry.value === "string" ? encodeFormText(entry.value) : entry.value);
   });
 }
 
-document.addEventListener("formdata", protectFormData);
+// On WebGUI, ITS reads the fields itself, and IE has no formdata event. So change
+// the fields for the submit. Returns a function that brings back the typed text.
+function encodeFieldsForSubmit(form) {
+  var changed = [];
+
+  function restore() {
+    changed.forEach(function(entry) {
+      entry.field.name  = entry.name;
+      entry.field.value = entry.value;
+    });
+  }
+
+  if (!gEnv.isWebGui && !gEnv.isInternetExplorer) return restore;
+
+  Array.prototype.forEach.call(form.elements || [], function(field) {
+    // Hidden fields without this attribute can belong to ITS
+    var isOwnHiddenField = field.type === "hidden" && field.hasAttribute("data-sapevent-field");
+    if (!isOwnHiddenField && !/^(text|textarea|password|email|url|search|tel|radio|checkbox)$/.test(field.type)) return;
+    // Not sent, e.g. the search of a picklist, or nothing to encode. In IE, setting
+    // a value can fire an input event.
+    if (!field.name || !/[%&+]/.test(field.name + field.value)) return;
+    changed.push({ field: field, name: field.name, value: field.value });
+    field.name  = encodeFormText(field.name);
+    if (gEnv.isWebGui) field.name = encodeFormText(field.name); // ITS decodes names, but not values
+    field.value = encodeFormText(field.value);
+  });
+  return restore;
+}
+
+document.addEventListener("formdata", encodeFormData);
+
+// Submit buttons and Enter. form.submit() does not fire this event, see submitForm.
+document.addEventListener("submit", function(event) {
+  setTimeout(encodeFieldsForSubmit(event.target), 0);
+}, true);
 
 // Show the error banner again for a later error, so users can report it.
 // Only the first error, and only from common.js or inline page scripts (not

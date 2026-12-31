@@ -154,7 +154,7 @@ for (const isSapGuiForWindows of [false, true]) {
       ["path&x", "ok"],
       ["same", "2&3"]
     ]), [
-      ["comment", "A %26 B + 100%25 %2526"],
+      ["comment", "A %26 B %2B 100%25 %2526"],
       ["same", "1"],
       ["path%26x", "ok"],
       ["same", "2%263"]
@@ -162,7 +162,7 @@ for (const isSapGuiForWindows of [false, true]) {
   });
 }
 
-test("SAP GUI for HTML gets the form values as they are", () => {
+test("SAP GUI for HTML does not use the formdata event", () => {
   const entries = [["comment", "A & B 100%"]];
   assert.deepEqual(sentFormData({ isWebGui: true, isSapGuiForWindows: false }, entries), entries);
 });
@@ -191,3 +191,69 @@ test("form data without special characters is not rebuilt", () => {
   assert.equal(listeners.length, 1);
   listeners[0]({ formData, target: { getAttribute: () => "sapevent:stage_commit" } });
 });
+
+// A form whose values are read on submit, as ITS does it, not from the formdata event
+function submitFields(env, fields, how) {
+  const listeners = [];
+  const timers    = [];
+  const context = loadUi({
+    navigator: { userAgent: "" },
+    setTimeout(callback) { timers.push(callback); },
+    document: {
+      documentMode: env.isWebGui ? undefined : 11,
+      addEventListener(type, listener) { if (type === "submit") listeners.push(listener); },
+      querySelector() { return null; }
+    }
+  });
+  context.setEnvironment(env);
+  let sent;
+  const elements = fields.map(({ name, value, type = "text", sapevent = false, fixed = false }) => {
+    const element = { name, value, type, hasAttribute: attribute => attribute === "data-sapevent-field" && sapevent };
+    // Writing to a field can fire events in IE, even with the same value
+    if (fixed) {
+      for (const [key, current] of [["name", name], ["value", value]]) {
+        Object.defineProperty(element, key, { get: () => current, set: () => assert.fail(`${key} was set`) });
+      }
+    }
+    return element;
+  });
+  const before = elements.map(({ name, value }) => [name, value]);
+  const form = { elements, submit() { sent = elements.map(({ name, value }) => [name, value]); } };
+  if (how === "script") {
+    context.submitForm(form);
+  } else {
+    listeners.forEach(listener => listener({ target: form }));
+    form.submit();
+    timers.forEach(callback => callback());
+  }
+  assert.deepEqual(elements.map(({ name, value }) => [name, value]), before, "the page shows the typed text again");
+  return sent;
+}
+
+for (const [gui, env] of [["SAP GUI for HTML", { isWebGui: true }], ["IE", { isSapGuiForWindows: true }]]) {
+  for (const how of ["script", "button"]) {
+    test(`${gui}, submit by ${how}: fields keep "+", "&" and "%"`, () => {
+      assert.deepEqual(submitFields(env, [
+        { name: "comment", value: "a + b & 100% %2B" },
+        { name: "body", value: "1 + 1\n%26", type: "textarea" },
+        { name: "/src/a+b.abap", value: "C+", type: "hidden", sapevent: true },
+        { name: "PARAMS", value: "go?x=1%2B1", type: "hidden" },
+        { name: "branch", value: "fix%2Btest+2", type: "radio" },
+        { name: "check", value: "+", type: "checkbox" },
+        { name: "", value: "a+b", fixed: true }, // e.g. the search of a picklist, never sent
+        { name: "plain", value: "abc", fixed: true },
+        { name: "group", value: undefined, type: "fieldset" }
+      ], how), [
+        ["comment", "a %2B b %26 100%25 %252B"],
+        ["body", "1 %2B 1\n%2526"],
+        [env.isWebGui ? "/src/a%252Bb.abap" : "/src/a%2Bb.abap", "C%2B"],
+        ["PARAMS", "go?x=1%2B1"],
+        ["branch", "fix%252Btest%2B2"],
+        ["check", "%2B"],
+        ["", "a+b"],
+        ["plain", "abc"],
+        ["group", undefined]
+      ]);
+    });
+  }
+}
