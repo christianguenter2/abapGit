@@ -106,7 +106,7 @@ function renderedPage(storage, { pageId = "1", collapsed = false } = {}) {
     "jump": {},
     "diff-filter": { parentNode: button, querySelectorAll: () => entries }
   };
-  const context = loadUi({ sessionStorage: storage, addEventListener() {}, document: {
+  const context = loadUi({ sessionStorage: storage, addEventListener(name, fn) { (listeners[name] = listeners[name] || []).push(fn); }, document: {
     addEventListener(name, fn) { (listeners[name] = listeners[name] || []).push(fn); },
     getElementById: id => elements[id],
     querySelector: () => html,
@@ -114,7 +114,8 @@ function renderedPage(storage, { pageId = "1", collapsed = false } = {}) {
   } });
   const helper = new context.DiffHelper({ ids: { jump: "jump", diffList: "diff-list", filterMenu: "diff-filter" } });
   const click = () => (listeners.click || []).forEach(fn => fn({ target: {} }));
-  return { context, helper, files, entries, button, html, click };
+  const resize = () => (listeners.resize || []).forEach(fn => fn({}));
+  return { context, helper, files, entries, button, html, click, resize };
 }
 
 function memoryStorage() {
@@ -182,4 +183,68 @@ test("invalid saved filters and collapsed files are ignored", () => {
     assert.deepEqual(page.files.map(file => file.content.classList.contains("nodisplay")), [false, false], message);
     assert.equal(page.html.scrollTop, 50, message);
   }
+});
+
+// Files with rows of the given height. As in a browser, their place depends on scrollTop
+function scrolledPage(storage, { width, rowHeight, scrollTop = 0, collapsed = false }) {
+  const page = renderedPage(storage, { collapsed });
+  const fileHeight = collapsed ? 30 : 100 * rowHeight;
+  page.html.scrollTop = scrollTop;
+  page.zoom = 1; // how much higher the rows have become
+  page.files.forEach((file, i) => {
+    const rect = (top, height) => ({ top: top - page.html.scrollTop, bottom: top + height - page.html.scrollTop });
+    const rows = Array.from({ length: 100 }, (_, row) => ({
+      getBoundingClientRect: () => rect((i * fileHeight + row * rowHeight) * page.zoom, rowHeight * page.zoom)
+    }));
+    file.getBoundingClientRect = () => rect(i * fileHeight * page.zoom, fileHeight * page.zoom);
+    file.querySelectorAll = () => rows;
+  });
+  page.helper.dom.diffList.offsetWidth = width;
+  return page;
+}
+
+test("a narrower page shows the same line at the same place", () => {
+  const storage = memoryStorage();
+  // Second file, row 20, 5 pixels are scrolled out
+  scrolledPage(storage, { width: 1000, rowHeight: 10, scrollTop: 1205 }).helper.saveState();
+  const state = JSON.parse(storage.getItem("diffPage"));
+  assert.deepEqual(state.anchor, { width: 1000, file: "/a.xml", row: 20, top: -5 });
+
+  const narrow = scrolledPage(memoryStorage(), { width: 600, rowHeight: 20 });
+  narrow.helper.restoreState(state);
+  assert.equal(narrow.html.scrollTop, 100 * 20 + 20 * 20 + 5);
+
+  const same = scrolledPage(memoryStorage(), { width: 1000, rowHeight: 20 });
+  same.helper.restoreState(state);
+  assert.equal(same.html.scrollTop, 1205);
+});
+
+test("collapsed files and invalid places are no problem for the scroll position", () => {
+  const storage = memoryStorage();
+  scrolledPage(storage, { width: 1000, rowHeight: 10, scrollTop: 40, collapsed: true }).helper.saveState();
+  const state = JSON.parse(storage.getItem("diffPage"));
+  assert.deepEqual(state.anchor, { width: 1000, file: "/a.xml", row: 0, top: -10 });
+
+  [1, "x", {}, { row: "1", top: 0 }, { width: 1, file: "/gone", row: 1, top: 0 }].forEach(anchor => {
+    const page = scrolledPage(memoryStorage(), { width: 600, rowHeight: 20, collapsed: true });
+    page.helper.restoreState(Object.assign({}, state, { anchor }));
+    assert.equal(page.html.scrollTop, 40, JSON.stringify(anchor));
+  });
+});
+
+test("resizing the window keeps the line in place", () => {
+  const page = scrolledPage(memoryStorage(), { width: 1000, rowHeight: 10, scrollTop: 1205 });
+  page.click();
+  page.helper.dom.diffList.offsetWidth = 600;
+  page.zoom = 2;
+  page.resize();
+  assert.equal(page.html.scrollTop, 2 * 1200 + 5);
+
+  page.resize(); // only the height has changed
+  assert.equal(page.html.scrollTop, 2 * 1200 + 5);
+
+  page.helper.dom.diffList.offsetWidth = 1000;
+  page.zoom = 1;
+  page.resize();
+  assert.equal(page.html.scrollTop, 1205);
 });

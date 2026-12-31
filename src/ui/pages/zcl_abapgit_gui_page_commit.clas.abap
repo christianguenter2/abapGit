@@ -19,7 +19,7 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
         VALUE(ri_page)  TYPE REF TO zif_abapgit_gui_renderable
       RAISING
         zcx_abapgit_exception.
-    "! The form alone, to be shown in a popup over the diff page
+    "! The form alone, to be shown in a popup over the diff page or beside it
     "! @parameter iv_head | Commit of the remote the changes were reviewed against
     CLASS-METHODS create_embedded
       IMPORTING
@@ -69,6 +69,7 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
         commit         TYPE string VALUE 'commit',
         commit_patch   TYPE string VALUE 'commit_patch',
         adjust_message TYPE string VALUE 'adjust_message',
+        switch_layout  TYPE string VALUE 'switch_commit_layout', " also used in CSS
       END OF c_event.
 
     DATA mo_form TYPE REF TO zcl_abapgit_html_form.
@@ -156,9 +157,14 @@ CLASS zcl_abapgit_gui_page_commit DEFINITION
         VALUE(ro_validation_log) TYPE REF TO zcl_abapgit_string_map
       RAISING
         zcx_abapgit_exception.
+    METHODS switch_layout
+      RAISING
+        zcx_abapgit_exception.
     METHODS get_form_schema
       RETURNING
-        VALUE(ro_form) TYPE REF TO zcl_abapgit_html_form.
+        VALUE(ro_form) TYPE REF TO zcl_abapgit_html_form
+      RAISING
+        zcx_abapgit_exception.
     METHODS get_defaults
       RAISING
         zcx_abapgit_exception.
@@ -534,6 +540,17 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
       iv_label  = lv_button_text
       iv_action = zif_abapgit_definitions=>c_action-go_back ).
 
+    IF mo_patch IS BOUND.
+      IF mo_patch->is_form_side_by_side( ) = abap_true.
+        lv_button_text = 'Show Over the Diff'.
+      ELSE.
+        lv_button_text = 'Show Side by Side'.
+      ENDIF.
+      ro_form->command(
+        iv_label  = lv_button_text
+        iv_action = c_event-switch_layout ).
+    ENDIF.
+
   ENDMETHOD.
 
 
@@ -749,6 +766,21 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD switch_layout.
+
+    IF mo_patch IS NOT BOUND.
+      RETURN.
+    ENDIF.
+
+    mo_patch->switch_form_layout( ).
+
+    " The command has another text now
+    mo_form = get_form_schema( ).
+    mo_form_util = zcl_abapgit_html_form_utils=>create( mo_form ).
+
+  ENDMETHOD.
+
+
   METHOD validate_form.
 
     DATA: lt_branches        TYPE zif_abapgit_git_definitions=>ty_git_branch_list_tt,
@@ -791,7 +823,7 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     DATA lv_body              TYPE string.
     DATA li_exit              TYPE REF TO zif_abapgit_exit.
 
-    IF mv_review_reason IS NOT INITIAL.
+    IF mv_review_reason IS NOT INITIAL AND ii_event->mv_action <> c_event-switch_layout.
       IF ii_event->mv_action = c_event-commit OR ii_event->mv_action = c_event-commit_patch.
         rs_handled-state = review_again( mv_review_reason ).
       ENDIF.
@@ -815,6 +847,9 @@ CLASS zcl_abapgit_gui_page_commit IMPLEMENTATION.
     ENDIF.
 
     CASE ii_event->mv_action.
+      WHEN c_event-switch_layout.
+        switch_layout( ).
+        rs_handled-state = zcl_abapgit_gui=>c_event_state-re_render.
       WHEN c_event-adjust_message.
         lv_comment = mo_form_data->get( c_id-comment ).
         lv_body    = mo_form_data->get( c_id-body ).

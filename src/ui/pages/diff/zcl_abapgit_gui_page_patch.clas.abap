@@ -50,7 +50,19 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
       RAISING
         zcx_abapgit_exception.
 
-    "! Show the form to commit the selected changes, in a popup over the diff
+    "! The commit form is shown beside the diff, not over it
+    METHODS is_form_side_by_side
+      RETURNING
+        VALUE(rv_yes) TYPE abap_bool
+      RAISING
+        zcx_abapgit_exception.
+
+    "! Show the commit form the other way, as long as this page is open
+    METHODS switch_form_layout
+      RAISING
+        zcx_abapgit_exception.
+
+    "! Show the form to commit the selected changes, in a popup over the diff or beside it
     "! @parameter iv_sci_result | Result of the code inspection the user has accepted
     METHODS open_commit_form
       IMPORTING
@@ -99,6 +111,8 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
     DATA mv_reviewed_head TYPE zif_abapgit_git_definitions=>ty_sha1.
     " Bound while the commit form is open
     DATA mo_commit_form TYPE REF TO zcl_abapgit_gui_page_commit.
+    " Initial if the personal setting applies
+    DATA mv_form_layout TYPE zif_abapgit_persist_user=>ty_s_user_settings-commit_form.
     DATA mi_repo_online TYPE REF TO zif_abapgit_repo_online .
     " Result of the last code inspection, valid for this check variant and the shown changes
     DATA mv_sci_result TYPE zif_abapgit_definitions=>ty_sci_result .
@@ -202,6 +216,11 @@ CLASS zcl_abapgit_gui_page_patch DEFINITION
         !is_diff_line                    TYPE zif_abapgit_definitions=>ty_diff
       RETURNING
         VALUE(rv_is_patch_line_possible) TYPE abap_bool .
+    METHODS render_lock_script
+      RETURNING
+        VALUE(ri_html) TYPE REF TO zif_abapgit_html
+      RAISING
+        zcx_abapgit_exception .
     METHODS render_scripts
       RETURNING
         VALUE(ri_html) TYPE REF TO zif_abapgit_html
@@ -591,6 +610,31 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
   ENDMETHOD.
 
 
+  METHOD is_form_side_by_side.
+
+    DATA lv_layout LIKE mv_form_layout.
+
+    lv_layout = mv_form_layout.
+    IF lv_layout IS INITIAL.
+      lv_layout = zcl_abapgit_persist_factory=>get_settings( )->read( )->get_commit_form( ).
+    ENDIF.
+
+    rv_yes = boolc( lv_layout = zcl_abapgit_settings=>c_commit_form-side_by_side ).
+
+  ENDMETHOD.
+
+
+  METHOD switch_form_layout.
+
+    IF is_form_side_by_side( ) = abap_true.
+      mv_form_layout = zcl_abapgit_settings=>c_commit_form-overlay.
+    ELSE.
+      mv_form_layout = zcl_abapgit_settings=>c_commit_form-side_by_side.
+    ENDIF.
+
+  ENDMETHOD.
+
+
   METHOD open_commit_form.
 
     mo_commit_form = zcl_abapgit_gui_page_commit=>create_embedded(
@@ -680,6 +724,15 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
       ENDIF.
     ENDIF.
     ii_html->add( '</th>' ).
+
+  ENDMETHOD.
+
+
+  METHOD render_lock_script.
+
+    CREATE OBJECT ri_html TYPE zcl_abapgit_html.
+    ri_html->set_title( 'lock_page' ).
+    ri_html->add( 'lockPageBesidePopup();' ).
 
   ENDMETHOD.
 
@@ -1017,18 +1070,30 @@ CLASS zcl_abapgit_gui_page_patch IMPLEMENTATION.
 
   METHOD zif_abapgit_gui_renderable~render.
 
+    DATA lv_side_by_side TYPE abap_bool.
+
     IF mo_commit_form IS BOUND AND mo_commit_form->is_closed( ) = abap_true.
       CLEAR mo_commit_form.
     ENDIF.
 
     CLEAR mv_section_count.
 
+    IF mo_commit_form IS BOUND.
+      lv_side_by_side = is_form_side_by_side( ).
+    ENDIF.
+    IF lv_side_by_side = abap_true.
+      " Before the other scripts, they restore the scroll position of the narrower page
+      register_deferred_script( render_lock_script( ) ).
+    ENDIF.
+
     ri_html = super->zif_abapgit_gui_renderable~render( ).
 
     register_deferred_script( render_scripts( ) ).
 
     IF mo_commit_form IS BOUND.
-      ri_html->add( zcl_abapgit_gui_in_page_modal=>create( mo_commit_form ) ).
+      ri_html->add( zcl_abapgit_gui_in_page_modal=>create(
+        ii_child        = mo_commit_form
+        iv_side_by_side = lv_side_by_side ) ).
     ENDIF.
 
   ENDMETHOD.

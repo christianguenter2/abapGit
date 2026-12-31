@@ -86,3 +86,63 @@ test("a page without a popup gets no focus trap", () => {
   context.trapFocus();
   assert.equal(listeners.keydown, undefined);
 });
+
+// The page beside the popup: a link, a line checkbox in its cell, a collapse icon, the
+// Jump and Filter menus, an error message and the popup itself
+function besidePage() {
+  const listeners = {};
+  const node = (nodeName, { id = "", type } = {}, ...children) => {
+    const classes = new Set();
+    const element = { nodeName, id, type, disabled: false, children, firstElementChild: children[0] || null,
+      parentNode: null, classList: { add: name => classes.add(name), contains: name => classes.has(name) } };
+    children.forEach((child, i) => { child.parentNode = element; child.nextElementSibling = children[i + 1] || null; });
+    return element;
+  };
+  const link = (id, action) => Object.assign(node("A", { id }), {
+    getAttribute: name => name === "data-sapevent" && action || null
+  });
+  const items = {
+    refresh: link("refresh_all"), back: link("", "go_back"), home: link("", "go_home"), icon: node("I"), code: node("TD"),
+    checkbox: node("INPUT", { type: "checkbox", id: "patch_line_1_1_1" }),
+    jumpTitle: link(""), jump: link("li_jump_1"), filter: link(""), close: link(""), cancel: link(""),
+    popupCheckbox: node("INPUT", { type: "checkbox" })
+  };
+  items.linkIcon = node("I");
+  items.link = Object.assign(node("A", {}, items.linkIcon), { getAttribute: () => null });
+  items.cell = node("TD", {}, items.checkbox);
+  const body = node("BODY", {}, items.refresh, items.back, items.home, items.link, items.icon,
+    node("TR", {}, items.cell, items.code),
+    node("LI", {}, items.jumpTitle, node("UL", { id: "jump" }, node("LI", {}, items.jump))),
+    node("UL", { id: "diff-filter" }, node("LI", {}, items.filter)),
+    node("DIV", { id: "message" }, items.close),
+    node("DIV", { id: "modal" }, items.cancel, node("LABEL", {}, items.popupCheckbox)));
+  const document = {
+    body,
+    addEventListener(name, fn, capture) { if (capture) listeners[name] = fn; },
+    querySelectorAll() {
+      return Object.values(items).filter(item => item.nodeName === "A" || item.nodeName === "INPUT");
+    }
+  };
+  body.parentNode = document;
+  const context = loadUi({ document });
+  context.lockPageBesidePopup();
+  const click = name => {
+    const calls = [];
+    listeners.click({ target: items[name], preventDefault() { calls.push("prevented"); },
+      stopPropagation() { calls.push("stopped"); } });
+    return calls.length === 2 ? "locked" : "usable";
+  };
+  return { items, body, click };
+}
+
+test("beside the popup, the page can be read but not left or changed", () => {
+  const { items, body, click } = besidePage();
+  assert.equal(body.classList.contains("beside-popup"), true);
+  ["refresh", "home", "link", "linkIcon", "checkbox", "cell"].forEach(name => assert.equal(click(name), "locked", name));
+  ["back", "icon", "code", "jumpTitle", "jump", "filter", "close", "cancel", "popupCheckbox"]
+    .forEach(name => assert.equal(click(name), "usable", name));
+  assert.equal(items.checkbox.disabled, true);
+  assert.equal(items.popupCheckbox.disabled, false);
+  assert.equal(items.refresh.classList.contains("locked"), true);
+  assert.equal(items.jump.classList.contains("locked"), false);
+});

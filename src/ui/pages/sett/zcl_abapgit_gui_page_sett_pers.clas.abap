@@ -28,6 +28,7 @@ CLASS zcl_abapgit_gui_page_sett_pers DEFINITION
         ui                     TYPE string VALUE 'ui',
         ui_theme               TYPE string VALUE 'ui_theme',
         icon_scaling           TYPE string VALUE 'icon_scaling',
+        commit_form            TYPE string VALUE 'commit_form',
         max_lines              TYPE string VALUE 'max_lines',
         interaction            TYPE string VALUE 'interaction',
         adt_jump_enabled       TYPE string VALUE 'adt_jump_enabled',
@@ -156,6 +157,17 @@ CLASS zcl_abapgit_gui_page_sett_pers IMPLEMENTATION.
     )->option(
       iv_label         = 'Large'
       iv_value         = zcl_abapgit_settings=>c_icon_scaling-large
+    )->radio(
+      iv_name          = c_id-commit_form
+      iv_default_value = |{ zcl_abapgit_settings=>c_commit_form-overlay }|
+      iv_label         = 'Commit Form on Diff Page'
+      iv_hint          = 'In narrow windows, the form is always shown over the diff'
+    )->option(
+      iv_label         = 'Over the Diff'
+      iv_value         = |{ zcl_abapgit_settings=>c_commit_form-overlay }|
+    )->option(
+      iv_label         = 'Side by Side'
+      iv_value         = |{ zcl_abapgit_settings=>c_commit_form-side_by_side }|
     )->number(
       iv_name          = c_id-max_lines
       iv_label         = 'List Size'
@@ -234,6 +246,9 @@ CLASS zcl_abapgit_gui_page_sett_pers IMPLEMENTATION.
     ro_form_data->set(
       iv_key = c_id-icon_scaling
       iv_val = |{ ms_settings-icon_scaling }| ).
+    ro_form_data->set(
+      iv_key = c_id-commit_form
+      iv_val = |{ mo_settings->get_commit_form( ) }| ).
     ro_form_data->set(
       iv_key = c_id-max_lines
       iv_val = |{ ms_settings-max_lines }| ).
@@ -344,6 +359,7 @@ CLASS zcl_abapgit_gui_page_sett_pers IMPLEMENTATION.
     " UI
     ms_settings-ui_theme = mo_form_data->get( c_id-ui_theme ).
     ms_settings-icon_scaling = mo_form_data->get( c_id-icon_scaling ).
+    ms_settings-commit_form = mo_form_data->get( c_id-commit_form ).
     ms_settings-max_lines = mo_form_data->get( c_id-max_lines ).
     ms_settings-label_colors = zcl_abapgit_repo_labels=>normalize_colors( mo_form_data->get( c_id-label_colors ) ).
 

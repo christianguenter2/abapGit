@@ -267,6 +267,7 @@ ENDCLASS.
 CLASS lcl_continue_settings DEFINITION FINAL.
   PUBLIC SECTION.
     INTERFACES zif_abapgit_persist_settings.
+    DATA mo_settings TYPE REF TO zcl_abapgit_settings.
 ENDCLASS.
 
 CLASS lcl_continue_repo_srv DEFINITION FINAL.
@@ -546,6 +547,10 @@ ENDCLASS.
 
 CLASS lcl_continue_settings IMPLEMENTATION.
   METHOD zif_abapgit_persist_settings~read.
+    IF mo_settings IS BOUND.
+      ro_settings = mo_settings.
+      RETURN.
+    ENDIF.
     CREATE OBJECT ro_settings.
     ro_settings->set_defaults( ).
   ENDMETHOD.
@@ -1174,8 +1179,11 @@ CLASS ltcl_selection DEFINITION FINAL FOR TESTING
     DATA mo_patch TYPE REF TO zcl_abapgit_gui_page_patch.
     DATA mo_repo TYPE REF TO lcl_continue_repo.
     DATA mo_inspector TYPE REF TO lcl_inspector.
+    DATA mo_settings TYPE REF TO lcl_continue_settings.
     METHODS setup RAISING cx_static_check.
     METHODS teardown.
+    METHODS form_layout_from_settings FOR TESTING RAISING cx_static_check.
+    METHODS switch_form_layout FOR TESTING RAISING cx_static_check.
     METHODS inspection_passed FOR TESTING RAISING cx_static_check.
     METHODS inspection_with_findings FOR TESTING RAISING cx_static_check.
     METHODS inspection_blocks_commit FOR TESTING RAISING cx_static_check.
@@ -1262,15 +1270,14 @@ CLASS ltcl_selection IMPLEMENTATION.
 
     DATA lo_srv TYPE REF TO lcl_continue_repo_srv.
     DATA lo_user TYPE REF TO lcl_continue_user.
-    DATA lo_settings TYPE REF TO lcl_continue_settings.
     DATA ls_repo TYPE zif_abapgit_persistence=>ty_repo.
     DATA ls_file TYPE zif_abapgit_git_definitions=>ty_file.
 
     mi_previous_srv = zcl_abapgit_repo_srv=>get_instance( ).
     mi_previous_user = zcl_abapgit_persist_factory=>get_user( ).
     mi_previous_settings = zcl_abapgit_persist_factory=>get_settings( ).
-    CREATE OBJECT lo_settings.
-    zcl_abapgit_persist_injector=>set_settings( lo_settings ).
+    CREATE OBJECT mo_settings.
+    zcl_abapgit_persist_injector=>set_settings( mo_settings ).
     CREATE OBJECT lo_user.
     zcl_abapgit_persist_injector=>set_current_user( lo_user ).
     CREATE OBJECT lo_srv.
@@ -1365,6 +1372,55 @@ CLASS ltcl_selection IMPLEMENTATION.
 
     lo_page ?= ii_page.
     rv_name = cl_abap_classdescr=>describe_by_object_ref( lo_page->get_child( ) )->get_relative_name( ).
+
+  ENDMETHOD.
+
+  METHOD form_layout_from_settings.
+
+    DATA lo_settings TYPE REF TO zcl_abapgit_settings.
+
+    CREATE OBJECT lo_settings.
+    " Users who have not saved the setting yet
+    cl_abap_unit_assert=>assert_equals(
+      act = lo_settings->get_commit_form( )
+      exp = zcl_abapgit_settings=>c_commit_form-overlay ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_patch->is_form_side_by_side( )
+      exp = abap_false ).
+
+    lo_settings->set_commit_form( zcl_abapgit_settings=>c_commit_form-side_by_side ).
+    mo_settings->mo_settings = lo_settings.
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_patch->is_form_side_by_side( )
+      exp = abap_true ).
+
+  ENDMETHOD.
+
+  METHOD switch_form_layout.
+
+    DATA li_form TYPE REF TO zif_abapgit_gui_event_handler.
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+    DATA lo_form TYPE REF TO zcl_abapgit_gui_page_commit.
+
+    select_and_commit( ).
+    lo_form = mo_patch->mo_commit_form.
+    li_form = lo_form.
+    ls_handled = li_form->on_event( zcl_abapgit_gui_event=>new( iv_action = 'switch_commit_layout' ) ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-re_render ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lo_form->is_closed( )
+      exp = abap_false ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_patch->is_form_side_by_side( )
+      exp = abap_true ).
+
+    li_form->on_event( zcl_abapgit_gui_event=>new( iv_action = 'switch_commit_layout' ) ).
+    cl_abap_unit_assert=>assert_equals(
+      act = mo_patch->is_form_side_by_side( )
+      exp = abap_false ).
 
   ENDMETHOD.
 

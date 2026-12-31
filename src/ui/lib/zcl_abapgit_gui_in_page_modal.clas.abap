@@ -6,25 +6,29 @@ CLASS zcl_abapgit_gui_in_page_modal DEFINITION
 
     INTERFACES zif_abapgit_gui_renderable.
 
+    "! @parameter iv_side_by_side | In wide windows, show the popup beside the page. See also lockPageBesidePopup in JS
     CLASS-METHODS create
       IMPORTING
-        !ii_child      TYPE REF TO zif_abapgit_gui_renderable
-        !iv_width      TYPE i OPTIONAL
-        !iv_height     TYPE i OPTIONAL
+        !ii_child        TYPE REF TO zif_abapgit_gui_renderable
+        !iv_width        TYPE i OPTIONAL
+        !iv_height       TYPE i OPTIONAL
+        !iv_side_by_side TYPE abap_bool DEFAULT abap_false
       RETURNING
-        VALUE(ro_wrap) TYPE REF TO zcl_abapgit_gui_in_page_modal
+        VALUE(ro_wrap)   TYPE REF TO zcl_abapgit_gui_in_page_modal
       RAISING
         zcx_abapgit_exception .
     METHODS constructor
       IMPORTING
-        !ii_child  TYPE REF TO zif_abapgit_gui_renderable
-        !iv_width  TYPE i OPTIONAL
-        !iv_height TYPE i OPTIONAL.
+        !ii_child        TYPE REF TO zif_abapgit_gui_renderable
+        !iv_width        TYPE i OPTIONAL
+        !iv_height       TYPE i OPTIONAL
+        !iv_side_by_side TYPE abap_bool DEFAULT abap_false.
 
   PROTECTED SECTION.
   PRIVATE SECTION.
 
     DATA mi_child TYPE REF TO zif_abapgit_gui_renderable.
+    DATA mv_side_by_side TYPE abap_bool.
 
     DATA:
       BEGIN OF ms_attrs,
@@ -44,6 +48,7 @@ CLASS zcl_abapgit_gui_in_page_modal IMPLEMENTATION.
     ms_attrs-width  = iv_width.
     ms_attrs-height = iv_height.
     mi_child        = ii_child.
+    mv_side_by_side = iv_side_by_side.
 
   ENDMETHOD.
 
@@ -51,15 +56,17 @@ CLASS zcl_abapgit_gui_in_page_modal IMPLEMENTATION.
   METHOD create.
     CREATE OBJECT ro_wrap
       EXPORTING
-        ii_child  = ii_child
-        iv_width  = iv_width
-        iv_height = iv_height.
+        ii_child        = ii_child
+        iv_width        = iv_width
+        iv_height       = iv_height
+        iv_side_by_side = iv_side_by_side.
   ENDMETHOD.
 
 
   METHOD zif_abapgit_gui_renderable~render.
 
     DATA lo_style TYPE REF TO zcl_abapgit_string_buffer.
+    DATA lv_class TYPE string VALUE 'modal'.
 
     CREATE OBJECT ri_html TYPE zcl_abapgit_html.
     CREATE OBJECT lo_style.
@@ -75,7 +82,11 @@ CLASS zcl_abapgit_gui_in_page_modal IMPLEMENTATION.
       lo_style->add( |height:{ ms_attrs-height }px;| ).
     ENDIF.
 
-    ri_html->add( |<div id="modal" class="modal" style="{ lo_style->join_w_space_and_flush( ) }">| ).
+    IF mv_side_by_side = abap_true.
+      lv_class = lv_class && ' side-by-side'.
+    ENDIF.
+
+    ri_html->add( |<div id="modal" class="{ lv_class }" style="{ lo_style->join_w_space_and_flush( ) }">| ).
     ri_html->add( |<div class="modal-guts">| ).
     ri_html->add( mi_child->render( ) ).
     ri_html->add( |</div>| ).

@@ -1431,6 +1431,11 @@ DiffHelper.prototype.keepState = function() {
       save();
     }, 100);
   });
+  // The commit form moves beside the diff or over it at a certain width
+  window.addEventListener("resize", function() {
+    this.scrollToAnchor(this.anchor);
+    save();
+  }.bind(this));
   // A hotkey can leave the page right after scrolling
   document.addEventListener("keydown", function() {
     if (timer) save();
@@ -1438,13 +1443,60 @@ DiffHelper.prototype.keepState = function() {
 };
 
 DiffHelper.prototype.saveState = function() {
+  this.anchor = this.getAnchor();
   writeStoredState("sessionStorage", this.STATE_KEY, {
     pageId            : this.pageId,
     excludedFilters   : this.excludedFilters || [],
     onlyMyChangesUser : this.onlyMyChangesUser || null,
     collapsedByDefault: this.collapsedByDefault,
     collapsedFiles    : this.getCollapsedFiles(),
-    scrollTop         : document.querySelector("html").scrollTop
+    scrollTop         : document.querySelector("html").scrollTop,
+    anchor            : this.anchor
+  });
+};
+
+// The first visible row and its place in the window. The commit form beside the
+// diff makes the page narrower, then more lines wrap and scrollTop is not enough.
+DiffHelper.prototype.getAnchor = function() {
+  var width = this.dom.diffList.offsetWidth;
+  if (!width || !document.querySelector("html").scrollTop) return null;
+
+  var anchor = null;
+  this.iterateDiffList(function(div) {
+    if (anchor || div.getBoundingClientRect().bottom <= 0) return;
+    var rows = this.isCollapsed(div) ? [] : div.querySelectorAll("tr");
+    var row  = this.findFirstVisibleRow(rows);
+    anchor = {
+      width : width,
+      file  : div.getAttribute("data-file"),
+      row   : row,
+      top   : (rows[row] || div).getBoundingClientRect().top
+    };
+  });
+  return anchor;
+};
+
+// Binary search, a file can have thousands of rows
+DiffHelper.prototype.findFirstVisibleRow = function(rows) {
+  var from = 0;
+  var to   = rows.length;
+  while (from < to) {
+    var middle = Math.floor((from + to) / 2);
+    if (rows[middle].getBoundingClientRect().bottom > 0) to = middle;
+    else from = middle + 1;
+  }
+  return from;
+};
+
+DiffHelper.prototype.scrollToAnchor = function(anchor) {
+  if (!anchor || typeof anchor.row !== "number" || typeof anchor.top !== "number") return;
+  if (anchor.width === this.dom.diffList.offsetWidth) return;
+
+  this.iterateDiffList(function(div) {
+    if (div.getAttribute("data-file") !== anchor.file) return;
+    var element = div.querySelectorAll("tr")[anchor.row];
+    if (!element || this.isCollapsed(div)) element = div;
+    document.querySelector("html").scrollTop += element.getBoundingClientRect().top - anchor.top;
   });
 };
 
@@ -1473,6 +1525,7 @@ DiffHelper.prototype.restoreState = function(state) {
   }
 
   if (state.scrollTop) document.querySelector("html").scrollTop = state.scrollTop;
+  this.scrollToAnchor(state.anchor);
 };
 
 DiffHelper.prototype.checkFilter = function(aux, text, isActive) {
@@ -3448,6 +3501,48 @@ function trapFocus() {
     event.preventDefault();
     target.focus();
   }, true);
+}
+
+// The popup is shown beside the page (iv_side_by_side), so the page can be read:
+// scroll, select text, collapse, filter and jump. Everything else is locked, it
+// would lose what is entered in the popup or change what it is about.
+// eslint-disable-next-line no-unused-vars
+function lockPageBesidePopup() {
+  var usableIds = ["modal", "jump", "diff-filter", "message"]; // popup, two menus, error message
+
+  // The link or control at the element, null if there is none or it can be used
+  function findLocked(element) {
+    var locked = null;
+    for (var node = element; node && node !== document; node = node.parentNode) {
+      var next = node.nextElementSibling;
+      if (usableIds.indexOf(node.id) >= 0) return null;
+      if (node.nodeName === "A" && next && usableIds.indexOf(next.id) >= 0) return null; // title of the menu
+      // Back cancels the popup, Escape and the Back of the browser click it
+      if (node.nodeName === "A" && node.getAttribute("data-sapevent") === "go_back") return null;
+      if (locked) continue;
+      if (/^(A|INPUT|BUTTON|SELECT|TEXTAREA)$/.test(node.nodeName)) locked = node;
+      // A click next to a checkbox ticks it too, see Patch
+      var child = node.firstElementChild;
+      if (child && child.nodeName === "INPUT" && child.type === "checkbox") locked = node;
+    }
+    return locked;
+  }
+
+  document.body.classList.add("beside-popup");
+
+  [].forEach.call(document.querySelectorAll("a, input"), function(element) {
+    if (!findLocked(element)) return;
+    element.classList.add("locked");
+    if (element.nodeName === "INPUT" && element.type === "checkbox") element.disabled = true;
+  });
+
+  ["click", "dblclick"].forEach(function(type) {
+    document.addEventListener(type, function(event) {
+      if (!findLocked(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+  });
 }
 
 // === Source Viewer ===

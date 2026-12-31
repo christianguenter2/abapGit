@@ -18,6 +18,11 @@ CLASS zcl_abapgit_settings DEFINITION
         belize          TYPE string VALUE 'belize',
         synced_with_gui TYPE string VALUE 'synced_with_gui',
       END OF c_ui_theme .
+    CONSTANTS:
+      BEGIN OF c_commit_form,
+        overlay      TYPE c VALUE 'O',
+        side_by_side TYPE c VALUE 'S',
+      END OF c_commit_form .
 
     METHODS set_proxy_url
       IMPORTING
@@ -156,6 +161,13 @@ CLASS zcl_abapgit_settings DEFINITION
     METHODS set_activate_wo_popup
       IMPORTING
         !iv_act_wo_popup TYPE zif_abapgit_persist_user=>ty_s_user_settings-activate_wo_popup .
+    "! How the Diff page shows the commit form
+    METHODS get_commit_form
+      RETURNING
+        VALUE(rv_commit_form) TYPE zif_abapgit_persist_user=>ty_s_user_settings-commit_form .
+    METHODS set_commit_form
+      IMPORTING
+        !iv_commit_form TYPE zif_abapgit_persist_user=>ty_s_user_settings-commit_form .
     METHODS set_default_git_uname
       IMPORTING
         !iv_default_git_uname TYPE string.
@@ -393,6 +405,7 @@ CLASS zcl_abapgit_settings IMPLEMENTATION.
     set_commitmsg_body_size( c_commitmsg_body_size_dft ).
     set_default_link_hint_key( ).
     set_icon_scaling( '' ).
+    set_commit_form( c_commit_form-overlay ).
 
   ENDMETHOD.
 
@@ -502,6 +515,19 @@ CLASS zcl_abapgit_settings IMPLEMENTATION.
       CHANGING
         cg_data = ms_settings ).
 
+  ENDMETHOD.
+
+
+  METHOD get_commit_form.
+    rv_commit_form = ms_user_settings-commit_form.
+    IF rv_commit_form <> c_commit_form-side_by_side.
+      rv_commit_form = c_commit_form-overlay. " Also if the user has not saved the setting yet
+    ENDIF.
+  ENDMETHOD.
+
+
+  METHOD set_commit_form.
+    ms_user_settings-commit_form = iv_commit_form.
   ENDMETHOD.
 
 

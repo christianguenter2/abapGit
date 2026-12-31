@@ -25,6 +25,7 @@ CLASS ltcl_remote_changes DEFINITION FINAL FOR TESTING
     METHODS teardown.
     METHODS says_what_happens FOR TESTING RAISING cx_static_check.
     METHODS no_warning FOR TESTING RAISING cx_static_check.
+    METHODS switch_layout_keeps_input FOR TESTING RAISING cx_static_check.
     METHODS add
       IMPORTING
         iv_filename TYPE string
@@ -113,6 +114,35 @@ CLASS ltcl_remote_changes IMPLEMENTATION.
   METHOD no_warning.
     add( 'local_only.abap' ).
     cl_abap_unit_assert=>assert_initial( render( ) ).
+  ENDMETHOD.
+
+  METHOD switch_layout_keeps_input.
+    DATA lo_form TYPE REF TO zcl_abapgit_gui_page_commit.
+    DATA li_repo TYPE REF TO zif_abapgit_repo_online.
+    DATA lt_postdata TYPE zif_abapgit_html_viewer=>ty_post_data.
+    DATA lv_postdata LIKE LINE OF lt_postdata.
+    DATA ls_handled TYPE zif_abapgit_gui_event_handler=>ty_handling_result.
+
+    CREATE OBJECT lo_form
+      EXPORTING
+        ii_repo_online = li_repo
+        io_stage       = mo_stage.
+    " Not validated: no committer, no comment
+    lv_postdata = 'body=My text'.
+    APPEND lv_postdata TO lt_postdata.
+    ls_handled = lo_form->zif_abapgit_gui_event_handler~on_event( zcl_abapgit_gui_event=>new(
+      iv_action   = 'switch_commit_layout'
+      it_postdata = lt_postdata ) ).
+
+    cl_abap_unit_assert=>assert_equals(
+      act = ls_handled-state
+      exp = zcl_abapgit_gui=>c_event_state-re_render ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lo_form->mo_form_data->get( 'body' )
+      exp = 'My text' ).
+    cl_abap_unit_assert=>assert_equals(
+      act = lo_form->mo_validation_log->is_empty( )
+      exp = abap_true ).
   ENDMETHOD.
 
 ENDCLASS.

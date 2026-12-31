@@ -1690,6 +1690,63 @@ table.unit_tests {
     background: rgba(0, 0, 0, 0.3);
 }
 
+/* Popup beside the page. In narrow windows it stays over the page, then there
+   is nothing to switch */
+@media (max-width: 1199px) {
+  .commit-popup input[formaction="sapevent:switch_commit_layout"],
+  .commit-popup a[data-sapevent="switch_commit_layout"] {
+    display: none;
+  }
+}
+
+@media (min-width: 1200px) {
+  .modal.side-by-side {
+    top: 0;
+    bottom: 0;
+    left: auto;
+    right: 0;
+    transform: none;
+    width: 440px;
+    box-sizing: border-box;
+    overflow: auto;
+    border-left: 1px solid;
+  }
+  .modal.side-by-side + .modal-overlay {
+    display: none;
+  }
+  .side-by-side .commit-popup {
+    max-height: none;
+    overflow: visible;
+  }
+  .side-by-side .dialog li.dialog-commands input,
+  .side-by-side .dialog li.dialog-commands a {
+    margin-bottom: 6px;
+  }
+  .side-by-side .stage_tab td {
+    word-break: break-all;
+  }
+  .side-by-side .stage_tab td.method {
+    word-break: normal;
+  }
+
+  body.beside-popup {
+    width: auto;
+    margin-right: 440px;
+  }
+  .beside-popup .sticky,
+  .beside-popup .sticky_full_width {
+    width: calc(100% - 440px);
+    box-sizing: border-box;
+  }
+}
+
+.beside-popup a.locked,
+.beside-popup a.locked:hover {
+  opacity: 0.5;
+  cursor: default;
+  text-decoration: none;
+}
+
 /* WHERE USED PAGE */
 
 div.wu-header {

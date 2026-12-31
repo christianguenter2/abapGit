@@ -17,6 +17,7 @@ INTERFACE zif_abapgit_persist_user
       label_colors           TYPE string,
       default_git_uname      TYPE string,
       default_git_email      TYPE string,
+      commit_form            TYPE c LENGTH 1,
     END OF ty_s_user_settings .
   TYPES:
     BEGIN OF ty_list_settings,
