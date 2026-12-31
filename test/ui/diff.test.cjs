@@ -106,7 +106,7 @@ function renderedPage(storage, { pageId = "1", collapsed = false } = {}) {
     "jump": {},
     "diff-filter": { parentNode: button, querySelectorAll: () => entries }
   };
-  const context = loadUi({ sessionStorage: storage, addEventListener(name, fn) { (listeners[name] = listeners[name] || []).push(fn); }, document: {
+  const context = loadUi({ sessionStorage: storage, setTimeout: () => 1, clearTimeout() {}, addEventListener(name, fn) { (listeners[name] = listeners[name] || []).push(fn); }, document: {
     addEventListener(name, fn) { (listeners[name] = listeners[name] || []).push(fn); },
     getElementById: id => elements[id],
     querySelector: () => html,
@@ -115,7 +115,8 @@ function renderedPage(storage, { pageId = "1", collapsed = false } = {}) {
   const helper = new context.DiffHelper({ ids: { jump: "jump", diffList: "diff-list", filterMenu: "diff-filter" } });
   const click = () => (listeners.click || []).forEach(fn => fn({ target: {} }));
   const resize = () => (listeners.resize || []).forEach(fn => fn({}));
-  return { context, helper, files, entries, button, html, click, resize };
+  const scroll = () => (listeners.scroll || []).forEach(fn => fn({}));
+  return { context, helper, files, entries, button, html, click, resize, scroll };
 }
 
 function memoryStorage() {
@@ -237,6 +238,18 @@ test("resizing right after rendering keeps the line in place", () => {
   page.helper.keepState(); // now with the rows
   page.helper.dom.diffList.offsetWidth = 600;
   page.zoom = 2;
+  page.resize();
+  assert.equal(page.html.scrollTop, 2 * 1200 + 5);
+});
+
+test("resizing right after scrolling keeps the latest line in place", () => {
+  const page = scrolledPage(memoryStorage(), { width: 1000, rowHeight: 10, scrollTop: 205 });
+  page.click();
+  page.html.scrollTop = 1205;
+  page.scroll(); // the position is saved later
+  page.helper.dom.diffList.offsetWidth = 600;
+  page.zoom = 2;
+  page.scroll(); // some browsers report this before the resize
   page.resize();
   assert.equal(page.html.scrollTop, 2 * 1200 + 5);
 });

@@ -1426,12 +1426,14 @@ DiffHelper.prototype.keepState = function() {
   // After the click handlers of the filter and the collapse icons
   document.addEventListener("click", save);
   window.addEventListener("scroll", function() {
+    // Not after a resize moved the lines, its handler needs the place before
+    if (!this.anchor || this.anchor.width === this.dom.diffList.offsetWidth) this.anchor = this.getAnchor();
     clearTimeout(timer);
     timer = setTimeout(function() {
       timer = null;
       save();
     }, 100);
-  });
+  }.bind(this));
   // The commit form moves beside the diff or over it at a certain width
   window.addEventListener("resize", function() {
     this.scrollToAnchor(this.anchor);
@@ -2286,8 +2288,8 @@ LinkHints.prototype.displayHints = function(isActivate) {
 };
 
 LinkHints.prototype.hintActivate = function(hint) {
-  // A control may have become disabled since the hints were deployed.
-  if (this.isDisabled(hint.parent)) return;
+  // A control may have become disabled or hidden since the hints were deployed.
+  if (this.isDisabled(hint.parent) || this.isHiddenCommand(hint.parent)) return;
 
   if (hint.parent.nodeName === "A"
     // A dropdown: href="#", no handler, in a list item. The IE control

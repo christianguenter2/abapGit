@@ -247,3 +247,18 @@ test('commands hidden in the popup get no hint', () => {
   assert.deepEqual([p.hints.hintsMap[1].parent, p.hints.hintsMap[2].parent, p.hints.hintsMap.last], [...shown, 2]);
   hidden.forEach(element => assert.equal(element.children.length, 0));
 });
+
+test('a command hidden after the hints were shown is not activated', () => {
+  const command = node('INPUT', { type: 'submit' });
+  const p = page([], [command]);
+  const clicked = [];
+  let display = 'none';
+  p.context.clickSapEvent = element => clicked.push(element);
+  p.context.getComputedStyle = () => ({ display });
+  const activate = p.context.LinkHints.prototype.hintActivate;
+  activate.call(p.hints, { parent: command });
+  assert.deepEqual(clicked, []);
+  display = 'inline-block';
+  activate.call(p.hints, { parent: command });
+  assert.deepEqual(clicked, [command]);
+});

@@ -810,7 +810,7 @@ div.tutorial h2 { font-size: 14pt;}
 
 div.info-panel {
   position: absolute;
-  z-index: 99;
+  z-index: 1015; /* in front of popups, for the hotkeys */
   top: 36px;
   left: 50%;
   width: 40em;
@@ -1751,11 +1751,6 @@ table.unit_tests {
     display: block;
     clear: both;
   }
-}
-
-/* Hotkeys, in front of the popup */
-.beside-popup div.info-panel {
-  z-index: 1015;
 }
 
 .beside-popup a.locked,
